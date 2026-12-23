@@ -17,7 +17,7 @@ button, a { font: inherit; color: inherit; cursor: pointer; background: none; bo
   background: linear-gradient(90deg, rgb(8 1 2 / .90), rgb(8 1 2 / .66) 38%, rgb(8 1 2 / .34)); }
 h1 { font-weight: 900; font-stretch: 62%; line-height: .84; letter-spacing: -.012em; text-transform: uppercase; color: #c80a12; }
 #title { font-size: clamp(64px, min(9.4vw, 19vh), 178px); width: min-content; margin-bottom: .20em; }
-#title.bled { color: transparent; }
+.bled { color: transparent; }
 .ooze { z-index: 1; }
 #panel { position: relative; }
 #lede { position: relative; z-index: 2; font-size: 19px; line-height: 1.35; max-width: 25em; text-wrap: pretty; text-shadow: 0 1px 8px #000; }
@@ -60,6 +60,8 @@ kbd { display: inline-grid; place-items: center; min-width: 34px; height: 34px; 
 
 #settings { max-width: 520px; display: grid; gap: 24px; font-size: 20px; font-weight: 700; text-shadow: 0 1px 6px #000; }
 #settings label { display: grid; gap: 10px; }
+#ends { display: flex; justify-content: space-between; margin: -16px 0 0; font-size: 15px; font-weight: 400; color: rgb(236 227 212 / .8); }
+#rate { font-variant-numeric: tabular-nums; }
 #settings .tick { grid-template-columns: auto 1fr; align-items: center; gap: 14px; }
 /* Sliders are tubes with blood in them. */
 input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 26px; background: none; cursor: pointer; }
@@ -87,10 +89,19 @@ body:not(.pad) .thumbs, .pad .desk { display: none !important; }
 #hush { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); padding: 9px 16px; border-radius: 8px; background: rgb(12 4 5 / .82); font-weight: 700; white-space: nowrap; }
 
 .sheet { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 22px; padding: 24px; background: var(--pit); text-align: center; }
-#load { font-size: 22px; font-stretch: 100%; font-weight: 750; }
-#load p { padding-bottom: 14px; background: linear-gradient(var(--blood), var(--blood)) 0 100% / 0 6px no-repeat; animation: fill 2.4s ease-out forwards; }
-#load a { font-size: 16px; }
-@keyframes fill { to { background-size: 100% 6px; } }
+
+/* While it loads: bags on a blood main, drawn by filling.js. The words alone will do until it is up. */
+#load { position: fixed; inset: 0; display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; padding: clamp(20px, 5vw, 72px); padding-bottom: clamp(20px, 5vh, 52px); background: var(--pit); }
+#load .bags { position: absolute; inset: 0; width: 100%; height: 100%; }
+#load .note, #load .ml { position: relative; text-shadow: 0 1px 12px #000, 0 0 3px #000; transition: opacity .25s; }
+#load h1 { font-size: clamp(46px, 8.4vw, 132px); }
+#load .note p { margin-top: clamp(10px, 2vh, 22px); font-size: clamp(16px, 1.4vw, 20px); font-weight: 650; }
+#load .ml { font-size: clamp(14px, 1.2vw, 17px); font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#load .ml b { font-size: clamp(26px, 3vw, 46px); font-weight: 850; font-stretch: 75%; }
+#load.done { background: none; pointer-events: none; }
+#load.done .note, #load.done .ml { opacity: 0; transition: none; }
+.curtain { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 5; pointer-events: none; }
+@media (max-width: 620px) { #load { flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 10px; } }
 #fail > div { max-width: 38em; display: grid; gap: 14px; justify-items: center; font-size: 18px; }
 #fail h1 { font-size: clamp(60px, 12vw, 140px); }
 
@@ -99,4 +110,4 @@ body:not(.pad) .thumbs, .pad .desk { display: none !important; }
   .side { justify-self: start; } .desk > .keys { justify-content: start; } .desk > .tip { text-align: left; }
 }
 @media (max-width: 620px) { .desk > .keys { grid-template-columns: 1fr; } .keys div { grid-template-columns: 130px 1fr; } }
-@media (prefers-reduced-motion: reduce) { #load p { animation: none; background-size: 100% 6px; } #nav > *, #nav > *::before { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #nav > *, #nav > *::before { transition: none; } }

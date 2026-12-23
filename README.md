@@ -46,7 +46,11 @@ If the buttons are wrong for your controller, open Controls in the menu and choo
 
 Everything that makes it a game is Blood, compiled to one WebAssembly module with no imports: rules, physics, bots, poses, the arena's geometry, the HUD, the lights and camera, and the sound synthesis. There are no model, texture or audio files.
 
-The renderer works out its materials and its lighting when it starts. It draws normal, roughness and cavity maps for each surface, then photographs the arena into a high dynamic range cube map, once dry and once in the blood rain, and lights everything with it. Each frame adds soft and contact shadows, ambient occlusion, light through the wet air, screen-space reflections, temporal anti-aliasing, motion blur, bloom, automatic exposure and film-like tone mapping. Motion blur can be turned off and sharpness turned down in the menu.
+The renderer works out its materials and its lighting when it starts. It draws normal, roughness and cavity maps for each surface, then photographs the arena into a high dynamic range cube map, once dry and once in the blood rain, and lights everything with it. Each frame adds soft and contact shadows, ambient occlusion, light through the wet air, screen-space reflections, temporal anti-aliasing, motion blur, bloom, automatic exposure and film-like tone mapping. Motion blur can be turned off in the menu.
+
+Most of that is paid for by drawing less. Far fewer pixels get shaded than end up on screen, and successive frames, each seen through a slightly different part of a pixel, are laid over one another to fill in the rest. Things out of sight are skipped, small things get simpler meshes, and the map's own shadows are drawn once. The Graphics slider in the settings has five levels, from faster to prettier. Left to itself, the game times a few frames while it loads, picks a level, and keeps adjusting it as you play.
+
+The loading screen is a scene of its own, in [`filling.js`](docs/play/filling.js). Each of its five blood bags is one real stage of loading.
 
 On a desktop with WebGPU the front page is the game too: `src/show.blood` lets the page post soldiers, shoot them and change the weather. Other browsers get a recording, or a still if they ask for less motion.
 

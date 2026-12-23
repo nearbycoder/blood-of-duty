@@ -3,6 +3,8 @@
 
 export const PLANE = { men: 6, decals: 7, hud: 8, uniforms: 9, cues: 10, scratch: 11, puffs: 12 };
 export const MESHES = 6;
+// The versions of each mesh, from the finest to the plainest, as numbers in the game's list.
+const LODS = [[0], [1, 6, 7], [2, 8, 9], [3, 10, 11], [4, 12], [5, 13]], BUILDS = 14, PLAIN_BALL = 7;
 const INST = 24, MAN = 232, CAPS = 20, DECAL = 12, HUD = 12, PUFF = 12, RAIN = 3200;
 const INPUTS = 19, SOUNDS = 24, AMBIENCE = 23;
 /** The letters the display uses, in the order the game numbers them. */
@@ -22,7 +24,7 @@ export class Game {
   }
   constructor(x, seed) {
     this.x = x;
-    x.__wasm_call_ctors?.();
+    x.__wasm_cjobsctors?.();
     this.h = x.bod_open(seed >>> 0);
     this.inp = x.blood_alloc(INPUTS * 4, 16) >>> 0;
     this.cap = 1 << 20;
@@ -127,18 +129,35 @@ async function letters() {
 const halton = (i, b) => { let f = 1, r = 0; for (; i; i = Math.floor(i / b)) r += (f /= b) * (i % b); return r; };
 /** The six ways out of a cube map: right, up and ahead for each face. */
 const FACES = [[[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[1, 0, 0], [0, 0, 1], [0, -1, 0]], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]]];
+// The graphics setting, from the quickest to the prettiest. `inner` is how many pixels get shaded for each point of the page, `out` how many
+// the finished picture has, and `cost` roughly how long a frame takes next to the middle one. Then how hard each effect works.
+export const LOOKS = [
+  { inner: 0.5, out: 1, cost: 0.45, steps: [0, 0, 5, 2], sharp: 1, detail: 2.2 },
+  { inner: 0.67, out: 1, cost: 0.68, steps: [8, 4, 7, 3], sharp: 2, detail: 1.6 },
+  { inner: 0.85, out: 1.25, cost: 1, steps: [12, 6, 9, 4], sharp: 4, detail: 1.2 },
+  { inner: 1.1, out: 1.5, cost: 1.6, steps: [18, 8, 12, 5], sharp: 4, detail: 1 },
+  { inner: 1.6, out: 2, cost: 2.9, steps: [24, 10, 14, 5], sharp: 8, detail: 0.7 },
+];
+/** Milliseconds a frame may take on the graphics card. Sixty a second allows sixteen, but a laptop with no fan slows down once it is hot. */
+const BUDGET = 8;
+/** Whole numbers scattered between 0 and 1, the same way the shaders do it. */
+const f32 = Math.fround, frac = (x) => f32(x - Math.floor(x));
+function speck2(x, y) { let a = frac(f32(x * 123.34)), b = frac(f32(y * 456.21)); const d = f32(f32(a * f32(a + 45.32)) + f32(b * f32(b + 45.32))); a = f32(a + d); b = f32(b + d); return frac(f32(a * b)); }
+function speck3(x, y, z) { let a = frac(f32(x * 0.1031)), b = frac(f32(y * 0.1031)), c = frac(f32(z * 0.1031)); const d = f32(f32(f32(a * f32(c + 31.32)) + f32(b * f32(b + 31.32))) + f32(c * f32(a + 31.32))); a = f32(a + d); b = f32(b + d); c = f32(c + d); return frac(f32(f32(a + b) * c)); }
+const STAINS = 48;
 const PROBE = [9, 4, 3], CUBE = 128, MAP = 512, LAYERS = 9;
 
 /** Owns the GPU: pipelines, buffers that grow on demand, and the frame graph. */
 class Renderer {
-  static async open(canvas, base) {
+  static async open(canvas, base, step) {
     if (!navigator.gpu) throw new Error('This browser does not support WebGPU');
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) throw new Error('No WebGPU graphics adapter is available');
     const light = 'rg11b10ufloat-renderable', device = await adapter.requestDevice({ requiredFeatures: adapter.features.has(light) ? [light] : [] });
     const [code, maps] = await Promise.all(['shaders', 'maps'].map(async (f) => (await fetch(`${base}${f}.wgsl`)).text()));
+    step(1, 0.4);
     const r = new Renderer(canvas, device);
-    await r.build(code, maps);
+    await r.build(code, maps, step);
     return r;
   }
   constructor(canvas, device) {
@@ -151,13 +170,20 @@ class Renderer {
     this.buffers = new Map();
     this.groups = new Map();
     this.size = [0, 0];
+    this.full = [0, 0];
     this.flood = 0; // how far blood has run down the screen, for the menus
     this.blur = 1; // how strong motion blur is
     this.tick = 0;
-    this.uni = new Float32Array(88);
+    this.uni = new Float32Array(96);
+    this.look = 2;
+    this.waits = []; // how long the last few frames took on the graphics card, in milliseconds
+    this.asked = 0;
     this.past = new Float32Array(MAN);
+    this.pick = new Uint8Array(4096);
+    this.copies = new Float32Array(1 << 17);
+    this.detail = 1; // how large on screen something has to be before it gets its finest mesh
   }
-  async build(code, maps) {
+  async build(code, maps, step) {
     const d = this.device;
     const compile = async (name, text) => {
       const m = d.createShaderModule({ code: text }), bad = (await m.getCompilationInfo()).messages.filter((x) => x.type === 'error');
@@ -165,6 +191,7 @@ class Renderer {
       return m;
     };
     const [main, boot] = await Promise.all([compile('shader', code), compile('maps', maps)]);
+    step(1, 1);
     const over = { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
     // Wet decals wear down both the scene's alpha, which is dryness, and the metalness beneath them.
     const wets = { color: over.color, alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' } };
@@ -187,14 +214,15 @@ class Renderer {
       prop: make('prop_vs', 'prop_fs', solid),
       man: make('man_vs', 'man_fs', { ...solid, cull: 'front' }),
       decal: make('decal_vs', 'decal_fs', { depth: 'greater', write: false, targets: [{ format: HDR, blend: wets }, { format: GBUF, blend: wets }, { format: HDR, writeMask: 0 }] }),
+      stain: make('full_vs', 'stain_fs', { format: 'r16float' }),
       ao: make('full_vs', 'ao_fs', { format: 'r8unorm' }),
       air: make('full_vs', 'air_fs'),
       resolve: make('full_vs', 'resolve_fs', { format: small }),
       puff: make('puff_vs', 'puff_fs', { format: small, blend: airy }),
       taa: make('full_vs', 'taa_fs'),
       tile: make('full_vs', 'tile_fs'),
-      moved: make('full_vs', 'moved_fs', { format: small, depth: 'always', write: false }),
-      rain: make('rain_vs', 'rain_fs', { format: small, depth: 'greater', write: false, blend: airy }),
+      moved: make('full_vs', 'moved_fs', { format: small }),
+      rain: make('rain_vs', 'rain_fs', { format: small, blend: airy }),
       bright: make('full_vs', 'bright_fs', { format: small }),
       down: make('full_vs', 'down_fs', { format: small }),
       up: make('full_vs', 'up_fs', { format: small, blend: sum }),
@@ -207,14 +235,18 @@ class Renderer {
       gloss: make('vs', 'gloss', { module: boot }),
       matt: make('vs', 'matt', { module: boot }),
     };
-    this.pipe = Object.fromEntries(await Promise.all(Object.entries(list).map(async ([k, v]) => [k, await v])));
+    let made = 0; const jobs = Object.entries(list);
+    this.pipe = Object.fromEntries(await Promise.all(jobs.map(async ([k, v]) => { const p = await v; step(2, ++made / jobs.length); return [k, p]; })));
     this.linear = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
-    this.repeat = d.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 });
+    this.repeats = Object.fromEntries([1, 2, 4, 8].map((maxAnisotropy) => [maxAnisotropy, d.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy })]));
+    this.scatter();
     this.compare = d.createSampler({ magFilter: 'linear', minFilter: 'linear', compare: 'less-equal' });
-    this.shadow = this.texture([SHADOW, SHADOW], DEPTH).createView();
+    [this.still, this.cast_] = [0, 1].map(() => d.createTexture({ size: [SHADOW, SHADOW], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST }));
+    this.shadow = this.cast_.createView();
     this.iris = this.texture([1, 1], 'r16float').createView();
     this.upload('uniforms', this.uni, GPUBufferUsage.UNIFORM);
     this.paintMaps();
+    this.splash();
   }
   /** Uploads the font sheet, one mip level per size. */
   font(levels) {
@@ -227,8 +259,18 @@ class Renderer {
     this.sheet = t.createView();
   }
   meshes(list) {
-    list.forEach((v, k) => this.upload(`mesh${k}`, v));
-    this.counts = list.map((v) => v.length / 8);
+    // Triangles share their corners, so that the graphics card works each one out once instead of six times.
+    this.index = list.map((v, k) => {
+      const seen = new Map(), order = new Uint32Array(v.length / 8), corners = [];
+      for (let i = 0; i < order.length; i++) {
+        const c = v.subarray(i * 8, i * 8 + 8), key = Array.from(c, (x) => Math.round(x * 4096)).join();
+        if (!seen.has(key)) { seen.set(key, seen.size); corners.push(...c); }
+        order[i] = seen.get(key);
+      }
+      this.upload(`mesh${k}`, new Float32Array(corners));
+      this.upload(`index${k}`, order, GPUBufferUsage.INDEX);
+      return { count: order.length, buffer: this.buffers.get(`index${k}`) };
+    });
   }
   texture([w, h], format, layers = 1, levels = 1) {
     return this.device.createTexture({ size: [w, h, layers], format, mipLevelCount: levels, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
@@ -240,7 +282,7 @@ class Renderer {
   once(enc, pipe, view, job, slots) {
     const d = this.device, resources = { ...slots };
     if (job) {
-      const b = d.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const b = d.createBuffer({ size: Math.max(64, job.length * 4), usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       d.queue.writeBuffer(b, 0, new Float32Array(job));
       resources[0] = { buffer: b };
     }
@@ -249,6 +291,16 @@ class Renderer {
     p.setBindGroup(0, d.createBindGroup({ layout: this.pipe[pipe].getBindGroupLayout(0), entries: Object.entries(resources).map(([binding, resource]) => ({ binding: +binding, resource })) }));
     p.draw(3);
     p.end();
+  }
+  /** The random numbers behind all the noise. The grid is centred on nought, where the arena is. */
+  scatter() {
+    const d = this.device, use = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, flat = new Uint8Array(256 * 256), deep = new Uint8Array(64 ** 3), at = (i, n) => (i < n / 2 ? i : i - n);
+    for (let y = 0, i = 0; y < 256; y++) for (let x = 0; x < 256; x++) flat[i++] = speck2(at(x, 256), at(y, 256)) * 255 + 0.5;
+    for (let z = 0, i = 0; z < 64; z++) for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) deep[i++] = speck3(at(x, 64), at(y, 64), at(z, 64)) * 255 + 0.5;
+    const dust = d.createTexture({ size: [256, 256], format: 'r8unorm', usage: use }), smoke = d.createTexture({ size: [64, 64, 64], dimension: '3d', format: 'r8unorm', usage: use });
+    d.queue.writeTexture({ texture: dust }, flat, { bytesPerRow: 256 }, [256, 256]);
+    d.queue.writeTexture({ texture: smoke }, deep, { bytesPerRow: 64, rowsPerImage: 64 }, [64, 64, 64]);
+    this.noise = { 21: dust.createView(), 22: smoke.createView() };
   }
   /** Normal, roughness and cavity maps for every material, with mip levels. */
   paintMaps() {
@@ -261,25 +313,37 @@ class Renderer {
     this.device.queue.submit([enc.finish()]);
     this.maps = t.createView({ dimension: '2d-array' });
   }
+  /** The shapes blood makes where it lands. */
+  splash() {
+    const t = this.texture([256, 256], 'r16float', STAINS), enc = this.device.createCommandEncoder(), job = new Float32Array(96);
+    for (let k = 0; k < STAINS; k++) {
+      job[87] = k * 3.71 + 0.5;
+      this.once(enc, 'stain', t.createView({ dimension: '2d', baseArrayLayer: k, arrayLayerCount: 1 }), job, { 17: this.repeats[1], 21: this.noise[21] });
+    }
+    this.device.queue.submit([enc.finish()]);
+    this.stains = t.createView({ dimension: '2d-array' });
+  }
   /**
    * Photographs the empty arena and its sky in high dynamic range, in the dry and in blood rain, and
    * blurs the result for every roughness. That is what everything in the game reflects.
    */
   photograph(game) {
     const d = this.device, levels = Math.log2(CUBE) - 1, n = [];
+    this.fixed = [];
     const cube = (size, layers, mips) => this.texture([size, size], HDR, layers, mips);
     const face = (t, baseArrayLayer, baseMipLevel) => t.createView({ dimension: '2d', baseArrayLayer, arrayLayerCount: 1, baseMipLevel, mipLevelCount: 1 });
     for (let k = 0; k < MESHES; k++) {
-      n[k] = game.show(SHOW.fixed, k) / INST;
+      n[k] = (this.fixed[k] = game.show(SHOW.fixed, k)) / INST;
       this.upload(`props${k}`, game.read(k));
     }
     const blank = cube(1, 12, 1), slots = this.lights(blank.createView({ dimension: 'cube-array' }), blank.createView({ dimension: 'cube-array' }));
     const mirror = cube(CUBE, 12, levels), matte = cube(16, 12, 1), g = this.texture([CUBE, CUBE], GBUF).createView(), mv = this.texture([CUBE, CUBE], HDR).createView(), depth = this.texture([CUBE, CUBE], DEPTH).createView();
-    const uni = new Float32Array(88), before = game.read(PLANE.uniforms);
+    const uni = new Float32Array(96), before = game.read(PLANE.uniforms);
     uni.set(before);
     uni.set([...PROBE, 0]);
     uni.set([CUBE, CUBE, 0, 0], 20);
     uni.fill(0, 24, 40); // no muzzle flashes in the picture
+    uni.set([CUBE, CUBE, 1, 1, 0, 0, 14, 5], 88);
     for (let storm = 0; storm < 2; storm++) {
       const raw = cube(CUBE, 6, levels);
       uni.set([0, 0, 0, storm], 60);
@@ -288,17 +352,22 @@ class Renderer {
         uni.set([...r, 1, ...u, 1, ...a, 0.05], 4);
         this.upload('uniforms', uni, GPUBufferUsage.UNIFORM);
         const enc = d.createCommandEncoder();
-        if (!f) this.shade(enc, n, 0);
+        if (!f && !storm) { // the map's shadows, once and for all
+          const p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.still.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+          for (let k = 0; k < MESHES; k++) if (n[k]) { this.bind(p, 'propShadow', `still${k}`, { 0: 'uniforms', 4: `mesh${k}`, 5: `props${k}` }); this.put(p, k, n[k]); }
+          p.end();
+          enc.copyTextureToTexture({ texture: this.still }, { texture: this.cast_ }, [SHADOW, SHADOW]);
+        }
         const p = enc.beginRenderPass({
           colorAttachments: [face(raw, f, 0), g, mv].map((view) => ({ view, loadOp: 'clear', storeOp: 'store' })),
           depthStencilAttachment: { view: depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
         });
-        this.bind(p, 'sky', '', { 0: 'uniforms' });
+        this.bind(p, 'sky', '', { 0: 'uniforms', 17: this.repeats[1], 21: this.noise[21] });
         p.draw(3);
         for (let k = 0; k < MESHES; k++) {
           if (!n[k]) continue;
           this.bind(p, 'prop', `probe${k}`, { 0: 'uniforms', ...slots, 4: `mesh${k}`, 5: `props${k}` });
-          p.draw(this.counts[k], n[k]);
+          this.put(p, k, n[k]);
         }
         p.end();
         d.queue.submit([enc.finish()]);
@@ -318,19 +387,28 @@ class Renderer {
     this.probe = this.lights(mirror.createView({ dimension: 'cube-array' }), matte.createView({ dimension: 'cube-array' }));
   }
   /** What everything that gets lit needs to see. */
-  lights(mirror, matte) { return { 1: this.shadow, 2: this.compare, 3: this.linear, 14: mirror, 15: matte, 16: this.maps, 17: this.repeat }; }
+  lights(mirror, matte) { return { 1: this.shadow, 2: this.compare, 3: this.linear, 14: mirror, 15: matte, 16: this.maps, 17: this.repeats[LOOKS[this.look].sharp], ...this.noise }; }
 
   // ---- every frame ---------------------------------------------------------------------------
 
-  resize(w, h) {
-    if (w === this.size[0] && h === this.size[1]) return;
+  /** Sets how hard to work, as one of `LOOKS`. */
+  work(k) {
+    this.look = k;
+    this.detail = LOOKS[k].detail;
+    if (this.probe) this.probe[17] = this.repeats[LOOKS[k].sharp];
+    this.groups.clear();
+  }
+  /** `w` by `h` pixels get shaded, and `W` by `H` shown. */
+  resize(w, h, W = w, H = h) {
+    if (w === this.size[0] && h === this.size[1] && W === this.full[0] && H === this.full[1]) return;
     for (const t of this.targets ?? []) t.destroy();
     this.size = [w, h];
-    this.canvas.width = w;
-    this.canvas.height = h;
+    this.full = [W, H];
+    this.canvas.width = W;
+    this.canvas.height = H;
     this.targets = [];
-    const add = (k, format = HDR) => { const t = this.texture([Math.max(1, Math.ceil(w / k)), Math.max(1, Math.ceil(h / k))], format); this.targets.push(t); return t.createView(); };
-    Object.assign(this, { scene: add(1), gbuf: add(1, GBUF), motion: add(1), depth: add(1, DEPTH), occlusion: add(2, 'r8unorm'), air: add(2), lit: add(1, this.small), smooth: [add(1), add(1)], tiles: add(16), final: add(1, this.small), bloom: [2, 4, 8, 16, 32, 64].map((k) => add(k, this.small)) });
+    const add = (k, format = HDR, [x, y] = this.size) => { const t = this.texture([Math.max(1, Math.ceil(x / k)), Math.max(1, Math.ceil(y / k))], format); this.targets.push(t); return t.createView(); };
+    Object.assign(this, { scene: add(1), gbuf: add(1, GBUF), motion: add(1), depth: add(1, DEPTH), occlusion: add(2, 'r8unorm'), air: add(2), lit: add(1, this.small), smooth: [add(1, HDR, this.full), add(1, HDR, this.full)], tiles: add(16), final: add(1, this.small, this.full), bloom: [2, 4, 8, 16, 32, 64].map((k) => add(k, this.small, this.full)) });
     this.groups.clear();
     this.fresh = true;
   }
@@ -356,17 +434,62 @@ class Renderer {
     }
     pass.setBindGroup(0, g);
   }
-  /** The sun's view of things, for shadows. */
-  shade(enc, props, men) {
-    const p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.shadow, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+  /** Draws `n` copies of version `k` of a mesh, starting from copy `first`. */
+  put(pass, k, n, first = 0) {
+    pass.setIndexBuffer(this.index[k].buffer, 'uint32');
+    pass.drawIndexed(this.index[k].count, n, 0, 0, first);
+  }
+  /** Sorts out what the camera can see, and how finely it needs drawing. Leaves runs of copies in one buffer. */
+  gather(game) {
+    const u = this.uni, [cx, cy, cz] = u, [rx, ry, rz, tx, ux, uy, uz, ty, fx, fy, fz] = u.subarray(4), sx = Math.hypot(1, tx), sy = Math.hypot(1, ty), half = this.size[1] / 2 / ty;
+    let used = 0;
+    this.seen = [];
+    this.cast = [];
     for (let k = 0; k < MESHES; k++) {
-      if (!props[k]) continue;
-      this.bind(p, 'propShadow', k, { 0: 'uniforms', 4: `mesh${k}`, 5: `props${k}` });
-      p.draw(this.counts[k], props[k]);
+      const v = game.read(k), n = v.length / INST, fixed = this.fixed[k] / INST, size = k ? (k === 4 ? 1.7 : 1) : 0.25, top = LODS[k].length - 1, count = [0, 0, 0];
+      if (this.pick.length < n) this.pick = new Uint8Array(n * 2);
+      for (let i = 0, o = 0; i < n; i++, o += INST) {
+        if (v[o + 23] > 0.5) { this.pick[i] = 0; count[0]++; continue; } // in the player's hands
+        const x = v[o + 12] - cx, y = v[o + 13] - cy, z = v[o + 14] - cz, d = x * fx + y * fy + z * fz;
+        const r = Math.sqrt((v[o] ** 2 + v[o + 1] ** 2 + v[o + 2] ** 2 + v[o + 4] ** 2 + v[o + 5] ** 2 + v[o + 6] ** 2 + v[o + 8] ** 2 + v[o + 9] ** 2 + v[o + 10] ** 2) * size);
+        const px = r / Math.max(d, 0.05) * half;
+        if (d < -r || Math.abs(x * rx + y * ry + z * rz) > d * tx + r * sx || Math.abs(x * ux + y * uy + z * uz) > d * ty + r * sy || px < 0.6) { this.pick[i] = 9; continue; }
+        const l = Math.min(top, px > 110 * this.detail ? 0 : px > 30 * this.detail ? 1 : 2);
+        this.pick[i] = l;
+        count[l]++;
+      }
+      const loose = n - fixed, need = (used + count[0] + count[1] + count[2] + loose) * INST;
+      if (this.copies.length < need) { const more = new Float32Array(need * 2); more.set(this.copies); this.copies = more; }
+      const at = [used, used + count[0], used + count[0] + count[1]], to = this.copies;
+      count.forEach((c, l) => { if (c) this.seen.push([k, LODS[k][l], c, at[l]]); });
+      used += count[0] + count[1] + count[2];
+      for (let i = 0, o = 0; i < n; i++, o += INST) {
+        if (this.pick[i] > 2) continue;
+        const w = at[this.pick[i]]++ * INST;
+        for (let q = 0; q < INST; q++) to[w + q] = v[o + q];
+      }
+      // Whatever is not part of the map throws a shadow that has to be drawn afresh.
+      const first = used;
+      for (let i = fixed, o = fixed * INST; i < n; i++, o += INST) {
+        if (v[o + 23] > 0.5) continue;
+        for (let q = 0, w = used * INST; q < INST; q++) to[w + q] = v[o + q];
+        used++;
+      }
+      if (used > first) this.cast.push([k, LODS[k][Math.min(1, top)], used - first, first]);
+    }
+    this.upload('copies', this.copies.subarray(0, used * INST));
+  }
+  /** The sun's view of things, for shadows. */
+  shade(enc, men) {
+    enc.copyTextureToTexture({ texture: this.still }, { texture: this.cast_ }, [SHADOW, SHADOW]); // the map's own never change
+    const p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.shadow, depthLoadOp: 'load', depthStoreOp: 'store' } });
+    for (const [, k, n, first] of this.cast) {
+      this.bind(p, 'propShadow', k, { 0: 'uniforms', 4: `mesh${k}`, 5: 'copies' });
+      this.put(p, k, n, first);
     }
     if (men) {
-      this.bind(p, 'manShadow', '', { 0: 'uniforms', 4: 'mesh1', 6: 'men' });
-      p.draw(this.counts[1], men * CAPS);
+      this.bind(p, 'manShadow', '', { 0: 'uniforms', 4: `mesh${PLAIN_BALL}`, 6: 'men' });
+      this.put(p, PLAIN_BALL, men * CAPS);
     }
     p.end();
   }
@@ -395,55 +518,51 @@ class Renderer {
     this.fresh = false;
     this.source = game;
     if (fresh) was.set(uni.subarray(0, 16));
-    const i = this.tick++ % 16 + 1;
+    const i = this.tick++ % 32 + 1, big = this.full[1] / this.size[1];
     uni[62] = this.flood;
     uni.set(was, 64);
     uni[67] = fresh ? 0 : dt;
     uni.set([(halton(i, 2) - 0.5) * 2 / this.size[0], (halton(i, 3) - 0.5) * 2 / this.size[1], this.tick % 1024, fresh ? 0 : 1], 80);
     // The shutter stays open for a hundred and fiftieth of a second, whatever the frame rate.
-    uni.set([fresh ? 0 : this.blur * (dt ? Math.min(1, 1 / 150 / Math.abs(dt)) : 0.4), this.probe ? 1 : 0, dt, 0], 84);
+    uni.set([fresh ? 0 : this.blur * (dt ? Math.min(1, 1 / 150 / Math.abs(dt)) : 0.4), this.probe ? 1 : 0, dt, 0, ...this.full, big, 1 / big, ...LOOKS[this.look].steps], 84);
+    uni.set(this.size, 20);
     this.upload('uniforms', uni, GPUBufferUsage.UNIFORM);
     return fresh;
   }
   draw(game) {
-    const n = { props: [] }, fresh = this.aim(game);
-    for (let k = 0; k < MESHES; k++) {
-      const v = game.read(k);
-      n.props[k] = v.length / INST;
-      this.upload(`props${k}`, v);
-    }
+    const n = {}, fresh = this.aim(game);
+    this.gather(game);
     for (const [name, size] of [['men', MAN], ['decals', DECAL], ['hud', HUD], ['puffs', PUFF]]) {
       const v = game.read(PLANE[name]);
       n[name] = v.length / size;
       if (name === 'men') this.recognise(v, fresh);
       this.upload(name, v);
     }
+    const dust = { 17: this.repeats[1], 21: this.noise[21] }; // what anything made of noise needs
     const enc = this.device.createCommandEncoder(), clear = (view) => ({ view, loadOp: 'clear', storeOp: 'store' });
-    this.shade(enc, n.props, n.men);
+    this.shade(enc, n.men);
 
     const p = enc.beginRenderPass({
       colorAttachments: [this.scene, this.gbuf, this.motion].map(clear),
       depthStencilAttachment: { view: this.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
-    for (let k = 0; k < MESHES; k++) {
-      if (!n.props[k]) continue;
-      this.bind(p, 'early', k, { 0: 'uniforms', 4: `mesh${k}`, 5: `props${k}` });
-      p.draw(this.counts[k], n.props[k]);
+    if (this.early) for (const [, k, c, first] of this.seen) {
+      this.bind(p, 'early', k, { 0: 'uniforms', 4: `mesh${k}`, 5: 'copies' });
+      this.put(p, k, c, first);
     }
-    for (let k = 0; k < MESHES; k++) {
-      if (!n.props[k]) continue;
-      this.bind(p, 'prop', k, { 0: 'uniforms', ...this.probe, 4: `mesh${k}`, 5: `props${k}` });
-      p.draw(this.counts[k], n.props[k]);
-    }
-    this.bind(p, 'sky', '', { 0: 'uniforms' });
-    p.draw(3);
-    if (n.decals) {
-      this.bind(p, 'decal', '', { 0: 'uniforms', ...this.probe, 7: 'decals' });
-      p.draw(6, n.decals);
+    for (const [, k, c, first] of this.seen) {
+      this.bind(p, 'prop', k, { 0: 'uniforms', ...this.probe, 4: `mesh${k}`, 5: 'copies' });
+      this.put(p, k, c, first);
     }
     if (n.men) {
       this.bind(p, 'man', '', { 0: 'uniforms', ...this.probe, 4: 'mesh0', 6: 'men', 13: 'past' });
-      p.draw(this.counts[0], n.men);
+      this.put(p, 0, n.men);
+    }
+    this.bind(p, 'sky', '', { 0: 'uniforms', ...dust });
+    p.draw(3);
+    if (n.decals) {
+      this.bind(p, 'decal', '', { 0: 'uniforms', ...this.probe, 7: 'decals', 23: this.stains });
+      p.draw(6, n.decals);
     }
     p.end();
 
@@ -456,22 +575,22 @@ class Renderer {
       f.end();
     };
     full(this.occlusion, 'ao', { 0: 'uniforms', 11: this.depth, 18: this.gbuf });
-    full(this.air, 'air', { 0: 'uniforms', 1: this.shadow, 2: this.compare, 11: this.depth });
+    full(this.air, 'air', { 0: 'uniforms', 1: this.shadow, 2: this.compare, 11: this.depth, ...dust });
     full(this.lit, 'resolve', { 0: 'uniforms', 3: this.linear, 9: this.scene, 10: this.occlusion, 11: this.depth, 14: this.probe[14], 18: this.gbuf, 19: this.motion, 20: this.air }, {
       after: (f) => {
         if (!n.puffs) return;
-        this.bind(f, 'puff', '', { 0: 'uniforms', 1: this.shadow, 2: this.compare, 11: this.depth, 12: 'puffs' });
+        this.bind(f, 'puff', '', { 0: 'uniforms', 1: this.shadow, 2: this.compare, 11: this.depth, 12: 'puffs', ...dust });
         f.draw(6, n.puffs);
       },
     });
     const even = this.tick % 2, now = this.smooth[even], old = this.smooth[1 - even];
     full(now, 'taa', { 0: 'uniforms', 3: this.linear, 9: this.lit, 10: old, 11: this.depth, 19: this.motion }, { key: even });
     full(this.tiles, 'tile', { 0: 'uniforms', 19: this.motion });
-    const m = enc.beginRenderPass({ colorAttachments: [clear(this.final)], depthStencilAttachment: { view: this.depth, depthReadOnly: true } });
+    const m = enc.beginRenderPass({ colorAttachments: [clear(this.final)] });
     this.bind(m, 'moved', even, { 0: 'uniforms', 3: this.linear, 9: now, 10: this.tiles, 11: this.depth, 19: this.motion });
     m.draw(3);
-    this.bind(m, 'rain', '', { 0: 'uniforms' });
-    m.draw(6, RAIN);
+    this.bind(m, 'rain', '', { 0: 'uniforms', 11: this.depth });
+    m.draw(6, game.read(PLANE.uniforms)[63] > 0.02 ? RAIN : 1500);
     m.end();
 
     const b = this.bloom;
@@ -479,14 +598,18 @@ class Renderer {
     for (let k = 1; k < b.length; k++) full(b[k], 'down', { 3: this.linear, 9: b[k - 1] }, { key: k });
     full(this.iris, 'meter', { 3: this.linear, 9: b[3] }, { keep: !fresh, fade: fresh ? 1 : 0.035 });
     for (let k = b.length - 1; k > 0; k--) full(b[k - 1], 'up', { 3: this.linear, 9: b[k] }, { key: k, keep: true });
-    full(this.ctx.getCurrentTexture().createView(), 'post', { 0: 'uniforms', 3: this.linear, 9: this.final, 10: b[0], 20: this.iris }, {
+    full(this.ctx.getCurrentTexture().createView(), 'post', { 0: 'uniforms', 3: this.linear, 9: this.final, 10: b[0], 20: this.iris, ...dust }, {
       after: (f) => {
         if (!n.hud) return;
-        this.bind(f, 'hud', '', { 0: 'uniforms', 3: this.linear, 8: 'hud', 9: this.sheet });
+        this.bind(f, 'hud', '', { 0: 'uniforms', 3: this.linear, 8: 'hud', 9: this.sheet, ...dust });
         f.draw(6, n.hud);
       },
     });
     this.device.queue.submit([enc.finish()]);
+    const sent = performance.now(), { waits } = this;
+    if (sent - this.asked < 250) return;
+    this.asked = sent;
+    this.device.queue.onSubmittedWorkDone().then(() => { waits.push(performance.now() - sent); if (waits.length > 24) waits.shift(); }, () => {});
   }
 }
 
@@ -494,17 +617,33 @@ class Renderer {
 export const idle = () => ({ ahead: 0, side: 0, sprint: 0, crouch: 0, jump: 0, fire: 0, aim: 0, reload: 0, slap: 0, toss: 0, rain: 0, pick: 3, turn: 0, tilt: 0, pad: 0 });
 
 export class Engine {
-  static async boot(canvas, { base = './', seed = Date.now(), maxScale = 2 } = {}) {
-    const [game, gpu, font] = await Promise.all([Game.load(`${base}game.wasm`, seed), Renderer.open(canvas, base), letters()]);
+  /**
+   * `step(k, v)`, if given, hears how far along each of the five parts of loading is, from 0 to 1. `level` is how hard to work, from 0 to 4;
+   * leave it out and the engine finds out for itself, and keeps an eye on it. `most` caps the picture's pixels to each point of the page.
+   */
+  static async boot(canvas, { base = './', seed = Date.now(), level = null, most = 2, step = null } = {}) {
+    const tell = step ?? (() => {}), load = async () => { const g = await Game.load(`${base}game.wasm`, seed); tell(0, 1); return g; };
+    const [game, gpu, font] = await Promise.all([load(), Renderer.open(canvas, base, tell), letters()]);
     gpu.font(font.levels);
     game.widths(font.widths);
-    gpu.meshes(Array.from({ length: MESHES }, (_, k) => game.mesh(k)));
+    gpu.meshes(Array.from({ length: BUILDS }, (_, k) => game.mesh(k)));
     game.frame([1280, 720, 720, ...Object.values(idle()).slice(0, -1), 0, 0]); // builds the arena, so it can have its picture taken
     gpu.photograph(game);
-    return new Engine(canvas, game, gpu, maxScale);
+    const engine = new Engine(canvas, game, gpu, most);
+    if (step) { // wait for the graphics card too, so that the first thing anyone sees does not stutter
+      await gpu.device.queue.onSubmittedWorkDone();
+      step(3, 1);
+    }
+    if (level === null) await engine.measure(); else { engine.level = level; engine.auto = false; }
+    engine.frame(0);
+    if (step) {
+      await gpu.device.queue.onSubmittedWorkDone();
+      step(4, 1);
+    }
+    return engine;
   }
-  constructor(canvas, game, gpu, maxScale) {
-    Object.assign(this, { canvas, game, gpu, maxScale, quality: 1, paused: false, slow: 0, last: 0 });
+  constructor(canvas, game, gpu, most) {
+    Object.assign(this, { canvas, game, gpu, most, auto: true, squeeze: 1, late: 0, falls: 0, barred: [], since: 0, fps: 60, paused: false, last: 0 });
     this.device = gpu.device;
   }
   /** Browsers only allow sound after a click, so the page calls this from one. */
@@ -518,8 +657,9 @@ export class Engine {
   /** Matches the picture to the canvas. Returns the display's size in points, and the picture's height. */
   fit() {
     const w = Math.max(1, this.canvas.clientWidth), h = Math.max(1, this.canvas.clientHeight);
-    const scale = Math.min(devicePixelRatio || 1, this.maxScale) * this.quality, limit = this.device.limits.maxTextureDimension2D;
-    this.gpu.resize(Math.min(limit, Math.max(1, Math.round(w * scale))), Math.min(limit, Math.max(1, Math.round(h * scale))));
+    const look = LOOKS[this.level], out = Math.min(devicePixelRatio || 1, look.out, this.most), inner = Math.min(out, look.inner) * this.squeeze, limit = this.device.limits.maxTextureDimension2D;
+    const px = (v, k) => Math.min(limit, Math.max(1, Math.round(v * k)));
+    this.gpu.resize(px(w, inner), px(h, inner), px(w, out), px(h, out));
     // The HUD is laid out on a canvas at least 720 points tall, so it shrinks on small windows.
     const pts = Math.max(1, 720 / h, 1080 / w);
     return [w * pts, h * pts, this.gpu.size[1]];
@@ -546,13 +686,48 @@ export class Engine {
     requestAnimationFrame(step);
   }
   stop() { this.stopped = true; }
-  /** Drops the resolution when frames keep running late. */
+  /** How hard to work, from 0 for the quickest to 4 for the prettiest. */
+  get level() { return this.gpu.look; }
+  set level(k) {
+    this.gpu.work(k);
+    this.squeeze = 1;
+    this.late = 0;
+    this.gpu.waits = [];
+    this.since = performance.now();
+  }
+  /** Finds the prettiest level this computer can keep up, by drawing a few frames and timing them. */
+  async measure() {
+    const lap = async (n) => { const t = performance.now(); for (let i = 0; i < n; i++) this.frame(0); await this.device.queue.onSubmittedWorkDone(); return (performance.now() - t) / n; };
+    this.level = 2;
+    await lap(2);
+    // A resting graphics chip needs a moment to get up to speed.
+    const until = performance.now() + 120;
+    let ms = await lap(3);
+    while (performance.now() < until) ms = await lap(4);
+    ms = Math.min(ms, await lap(4));
+    let best = 0;
+    LOOKS.forEach((l, k) => { if (ms * l.cost / LOOKS[2].cost < BUDGET) best = k; });
+    this.level = best;
+    return ms;
+  }
+  /** Keeps the game smooth: works less hard when frames run late, and harder again when there is plenty of time to spare. */
   pace(dt) {
-    if (document.hidden || dt > 0.09) return;
-    this.slow = dt > 0.021 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-    if (this.slow > 45 && this.quality > 0.4) {
-      this.quality *= 0.84;
-      this.slow = 0;
+    if (document.hidden || dt > 0.25 || dt <= 0) return;
+    this.fps += (1 / dt - this.fps) * Math.min(1, dt * 2);
+    const now = performance.now();
+    if (!this.auto || now - this.since < 1500) return; // changing level makes for a slow frame or two of its own
+    this.late = Math.max(0, this.late + (dt > 0.0205 ? Math.min(dt, 0.05) : -dt * 0.6));
+    // Frames can also come thick and fast but long after the player moved, if the graphics card has a queue of them.
+    const { waits } = this.gpu, behind = waits.length > 5 && waits.slice(-6).sort((a, b) => a - b)[2] > 26;
+    if (this.late > 0.7 || behind) {
+      const k = this.level;
+      this.barred[k] = now + 45000 * 2 ** this.falls++; // and do not try that one again for a while
+      if (k) this.level = k - 1;
+      else { const q = Math.max(0.55, this.squeeze * 0.85); this.level = 0; this.squeeze = q; }
+      return;
     }
+    if (waits.length < 24 || this.late > 0.1) return;
+    const k = this.level, ms = waits.slice().sort((a, b) => a - b)[12];
+    if (this.squeeze < 1 ? ms < BUDGET * 0.6 : k < 4 && now > (this.barred[k + 1] ?? 0) && ms * LOOKS[k + 1].cost / LOOKS[k].cost < BUDGET) this.level = this.squeeze < 1 ? 0 : k + 1;
   }
 }

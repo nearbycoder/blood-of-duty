@@ -3,6 +3,7 @@ import { Engine, idle } from './engine.js';
 import { Pads, BUTTONS } from './pads.js';
 import { drawing, glyph } from './padart.js';
 import { Ooze } from './ooze.js';
+import { Filling } from './filling.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view'), menu = $('menu');
@@ -14,10 +15,13 @@ let turn = 0, tilt = 0, gun = 0, pick = 3, active = false, started = false, over
 let sprint = false, crouch = false, push = 0, wizard = null, engine, ooze;
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('blood-of-duty')) ?? {}; } catch { return {}; } })();
-const opts = { sens: 1, stick: 1, vol: 0.8, sharp: '1.25', blur: true, invert: false, rumble: true, ...saved };
+const opts = { sens: 1, stick: 1, vol: 0.8, level: 3, auto: true, blur: true, invert: false, rumble: true, ...saved };
+
+const bags = new Filling($('load'));
 
 function fail(e) {
   console.error(e);
+  bags.close();
   $('load').hidden = menu.hidden = true;
   $('why').textContent = `${e?.message ?? e}.`;
   $('fail').hidden = false;
@@ -25,9 +29,9 @@ function fail(e) {
 
 try {
   if (!matchMedia('(any-pointer: fine)').matches) await controller();
-  engine = await Engine.boot(view, { maxScale: +opts.sharp });
-  $('load').hidden = true;
+  engine = await Engine.boot(view, { level: opts.auto ? null : opts.level - 1, step: (k, v) => bags.step(k, v) });
   try { ooze = new Ooze(engine.device, $('title')); } catch (e) { console.warn('Plain title:', e); }
+  await bags.finish();
   show('menu');
   engine.run(poll, watch);
   engine.device.lost.then((info) => { if (info.reason !== 'destroyed') { engine.stop(); fail('The graphics device was lost. Reload the page to carry on'); } });
@@ -36,25 +40,25 @@ window.addEventListener('error', (e) => { if (e.error instanceof WebAssembly.Run
 
 /** With no mouse, the game needs a controller before it is worth starting. */
 function controller() {
-  $('wait').textContent = 'No mouse here. Connect a controller and press any button on it.';
+  bags.say('No mouse here', 'Connect a controller and press any button on it.');
   $('back').hidden = false;
-  return new Promise((go) => { const look = () => (pads.all().length ? go() : setTimeout(look, 200)); look(); });
+  return new Promise((go) => { const look = () => (pads.all().length ? (bags.say('Filling the bags', ''), $('back').hidden = true, go()) : setTimeout(look, 200)); look(); });
 }
 
-for (const id of ['sens', 'stick', 'vol', 'sharp']) {
+for (const id of ['sens', 'stick', 'vol', 'level']) {
   $(id).value = opts[id];
-  $(id).addEventListener('input', () => { opts[id] = id === 'sharp' ? $(id).value : +$(id).value; apply(); });
+  $(id).addEventListener('input', () => { opts[id] = +$(id).value; if (id === 'level') $('auto').checked = opts.auto = false; apply(); });
 }
-for (const id of ['blur', 'invert', 'rumble']) {
+for (const id of ['blur', 'invert', 'rumble', 'auto']) {
   $(id).checked = opts[id];
-  $(id).addEventListener('input', () => { opts[id] = $(id).checked; apply(); });
+  $(id).addEventListener('input', () => { opts[id] = $(id).checked; apply(); if (id === 'auto' && opts.auto) engine?.measure(); });
 }
 function apply() {
   for (const e of menu.querySelectorAll('input[type=range]')) e.style.setProperty('--at', `${(e.value - e.min) / (e.max - e.min) * 100}%`);
   try { localStorage.setItem('blood-of-duty', JSON.stringify(opts)); } catch { /* private window */ }
   if (!engine) return;
-  engine.maxScale = +opts.sharp;
-  engine.quality = 1;
+  engine.auto = opts.auto;
+  if (!opts.auto && engine.level !== opts.level - 1) engine.level = opts.level - 1;
   engine.motionBlur = opts.blur;
   engine.speakers?.volume(opts.vol);
 }
@@ -259,9 +263,9 @@ function browse(dt) {
   if (!dx && !dy) { wait = 0; browse.again = false; }
   else if ((wait -= dt) <= 0) {
     const slide = off && dx && it.type === 'range', list = off && dx && it.tagName === 'SELECT';
-    wait = slide ? 0.07 : browse.again ? 0.14 : 0.36;
+    wait = slide && it.step < 1 ? 0.07 : browse.again ? 0.14 : 0.36;
     browse.again = true;
-    if (slide) { it.value = +it.value + dx * +it.step * 2; it.dispatchEvent(new Event('input')); }
+    if (slide) { it.value = +it.value + dx * +it.step * (it.step < 1 ? 2 : 1); it.dispatchEvent(new Event('input')); }
     else if (list) { it.selectedIndex = Math.min(it.options.length - 1, Math.max(0, it.selectedIndex + dx)); it.dispatchEvent(new Event('input')); }
     else if (dy) { const to = items[at < 0 ? 0 : (at + dy + items.length) % items.length]; to?.focus(); to?.scrollIntoView({ block: 'nearest' }); }
     else if (dx > 0 && !off) side[0]?.focus();
@@ -304,7 +308,12 @@ $('skip').addEventListener('click', next);
 $('stop').addEventListener('click', () => teach(true));
 $('forget').addEventListener('click', () => { pads.teach(null); teach(true); });
 
+let told = 0;
 function watch(game) {
+  if (!menu.hidden && !$('settings').hidden && (told = (told + 1) % 20) === 0) { // show what the engine settled on, and how it is doing
+    if (opts.auto && +$('level').value !== engine.level + 1) { $('level').value = opts.level = engine.level + 1; apply(); }
+    $('rate').textContent = `${Math.round(engine.fps)} frames a second`;
+  }
   if (!over && started && game.phase === 'over') {
     over = true;
     // Leave the scoreboard up for a moment before the menu covers it.

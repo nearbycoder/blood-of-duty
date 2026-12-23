@@ -1019,7 +1019,8 @@ fn squash(x: f32, p: f32) -> f32 {
     if x < 0.0 { -y } else { y }
 }
 
-/// Triangles for every mesh, as position and normal pairs.
+/// Triangles for every mesh, as position and normal pairs. After the six come plainer versions of
+/// the round ones, for things too far off to tell: `LODS` in engine.js says which is which.
 pub fn meshes() -> Vec<Vec<f32>> {
     let out: Vec<Vec<f32>> = []
     out.push(cube_mesh())
@@ -1028,6 +1029,14 @@ pub fn meshes() -> Vec<Vec<f32>> {
     out.push(round_mesh(BAG, 28, 18))
     out.push(round_mesh(HEART, 22, 16))
     out.push(round_mesh(BEAD, 7, 5))
+    out.push(round_mesh(BALL, 12, 8))
+    out.push(round_mesh(BALL, 7, 5))
+    out.push(rod_mesh(10))
+    out.push(rod_mesh(6))
+    out.push(round_mesh(BAG, 16, 10))
+    out.push(round_mesh(BAG, 10, 6))
+    out.push(round_mesh(HEART, 12, 8))
+    out.push(round_mesh(BEAD, 5, 3))
     out
 }
 

@@ -53,7 +53,7 @@ const breathe = () => new Promise((go) => setTimeout(go));
 
 export class Stage {
   static async open(canvas) {
-    const engine = await Engine.boot(canvas, { base: GAMES, maxScale: 1, seed: 11 });
+    const engine = await Engine.boot(canvas, { base: GAMES, most: 1, seed: 11 });
     return new Stage(canvas, engine);
   }
   constructor(canvas, engine) {
