@@ -17,6 +17,11 @@ pub struct Session {
     photo: Option<Camera>
     /// Hides the display but keeps your own view.
     clean: bool
+    /// Playing with a controller (1 with lettered buttons, 2 with shapes), who the aim assist is helping with, and where they were.
+    pad: u64
+    mark: u64
+    mark_yaw: f32
+    mark_pitch: f32
 }
 
 /// The order of the input floats. The JavaScript side has the same list.
@@ -38,7 +43,8 @@ const IN_PICK: u64 = 14
 const IN_TURN: u64 = 15
 const IN_TILT: u64 = 16
 const IN_DT: u64 = 17
-pub const INPUTS: u64 = 18
+const IN_PAD: u64 = 18
+pub const INPUTS: u64 = 19
 
 pub fn Session.new(seed: u64) -> Session {
     let game = Game.new(seed)
@@ -46,7 +52,7 @@ pub fn Session.new(seed: u64) -> Session {
     // Let the opening battle get going before anyone sees it.
     for _i in 0..240 { game.step(Intent {}, 1.0 / 60.0) }
     game.noises.clear()
-    Session { game, scene, uniforms: [], cues: [], scratch: [], fov: 1.1, grave: v3(0.0, 2.0, 0.0), photo: .None, clean: false }
+    Session { game, scene, uniforms: [], cues: [], scratch: [], fov: 1.1, grave: v3(0.0, 2.0, 0.0), photo: .None, clean: false, pad: 0, mark: MEN, mark_yaw: 0.0, mark_pitch: 0.0 }
 }
 
 pub fn Session.start(mut s: Session) {
@@ -58,12 +64,14 @@ pub fn Session.start(mut s: Session) {
 pub fn Session.frame(mut s: Session, input: [f32]) {
     let dt = clampf(input[IN_DT], 0.0, 0.05)
     let playing = s.game.phase == .Play
+    s.pad = clampf(input[IN_PAD], 0.0, 2.0).to_u64()
     if playing && s.game.men[0].alive {
         // Turning slows down with the zoom, so aiming feels the same through the sights.
         let zoom = s.fov / 1.1
         let m = s.game.men[0]
-        s.game.men[0].yaw = wrap_angle(m.yaw + input[IN_TURN] * zoom)
-        s.game.men[0].pitch = clampf(m.pitch + input[IN_TILT] * zoom, -1.45, 1.45)
+        let help = if s.pad > 0 { s.assist(m, input[IN_AIM] > 0.5, dt) } else { v3(0.0, 0.0, 1.0) }
+        s.game.men[0].yaw = wrap_angle(m.yaw + input[IN_TURN] * zoom * help.z + help.x)
+        s.game.men[0].pitch = clampf(m.pitch + input[IN_TILT] * zoom * help.z + help.y, -1.45, 1.45)
         s.grave = m.eye()
     }
     let want = Intent {
@@ -81,9 +89,48 @@ pub fn Session.frame(mut s: Session, input: [f32]) {
     let cam = s.photo ?? live
     let mine = s.game.phase == .Play && s.photo.is_none()
     s.scene.frame(s.game, cam, mine)
-    if s.photo.is_none() && !s.clean { s.scene.display(s.game, w, h) }
+    if s.photo.is_none() && !s.clean { s.scene.display(s.game, cam, w, h, s.pad) }
     s.fill_uniforms(cam, w, h, input[IN_PX])
     s.fill_cues(cam)
+}
+
+/// Thumbs are not mice. With an enemy near the crosshair the stick slows down, and the aim follows
+/// some of their movement. Returns the turn and tilt to add, and what to scale the stick by.
+fn Session.assist(mut s: Session, m: Man, aiming: bool, dt: f32) -> V3 {
+    let best: u64 = MEN
+    let best_off: f32 = 1.0
+    let (yaw, pitch): (f32, f32) = (0.0, 0.0)
+    for j in SQUAD..MEN {
+        let o = s.game.men[j]
+        if !o.alive { continue }
+        let to = o.chest().sub(m.eye())
+        let d = to.len()
+        if d > 42.0 || !s.game.world.clear(m.eye(), o.chest()) { continue }
+        let y = std.f32.atan2(to.x, -to.z)
+        let p = std.f32.atan2(to.y, std.f32.sqrt(to.x * to.x + to.z * to.z))
+        // How far off, as a share of a cone about twice their width.
+        let cone = 0.045 + 0.95 / maxf(d, 2.0)
+        let dy = wrap_angle(y - m.yaw)
+        let dp = p - m.pitch
+        let off = std.f32.sqrt(dy * dy + dp * dp * 0.4) / cone
+        if off < best_off {
+            best = j
+            best_off = off
+            yaw = y
+            pitch = p
+        }
+    }
+    let was = s.mark
+    let (old_yaw, old_pitch) = (s.mark_yaw, s.mark_pitch)
+    s.mark = best
+    s.mark_yaw = yaw
+    s.mark_pitch = pitch
+    if best >= MEN { return v3(0.0, 0.0, 1.0) }
+    let slow = mix(if aiming { 0.42 } else { 0.55 }, 1.0, best_off * best_off)
+    if best != was { return v3(0.0, 0.0, slow) }
+    let keep = if aiming { 0.62 } else { 0.42 }
+    let pull = if aiming { ease(3.2, dt) * (1.0 - best_off) } else { 0.0 }
+    v3(wrap_angle(yaw - old_yaw) * keep + wrap_angle(yaw - m.yaw) * pull, (pitch - old_pitch) * keep + (pitch - m.pitch) * pull * 0.6, slow)
 }
 
 fn Session.camera(mut s: Session, dt: f32) -> Camera {
@@ -122,23 +169,24 @@ fn Session.fill_uniforms(mut s: Session, cam: Camera, w: f32, h: f32, px: f32) {
     put(mut s.uniforms, cam.b.r, tan * w / h)
     put(mut s.uniforms, cam.b.u, tan)
     put(mut s.uniforms, cam.b.f, 0.04)
-    put(mut s.uniforms, v3(0.52, 0.50, 0.38).norm(), 0.0)
+    put(mut s.uniforms, v3(0.62, 0.36, 0.44).norm(), 0.0)
     let live = g == .Play && me.alive && s.photo.is_none()
     put(mut s.uniforms, v3(px * w / h, px, if live { me.hurt * 0.8 } else { 0.0 }), if live { clampf(1.0 - me.hp / 45.0, 0.0, 1.0) } else { 0.0 })
     // Up to four lights: bursts first, then muzzle flashes near the camera.
     let spots: Vec<(V3, f32, V3, f32)> = []
     for b in s.game.blasts {
-        if spots.len() < 4 { spots.push((b.pos.add(v3(0.0, 0.5, 0.0)), 1.0 - b.age * 2.0, v3(9.0, 1.6, 0.8), 11.0)) }
+        if spots.len() < 4 { spots.push((b.pos.add(v3(0.0, 0.5, 0.0)), 1.0 - b.age * 2.0, v3(15.0, 6.0, 2.2), 11.0)) }
     }
     for m in s.game.men {
         if spots.len() < 4 && m.flash > 0.0 && m.pos.dist(cam.pos) < 40.0 {
-            spots.push((m.view().at(m.eye(), 0.15, -0.05, 0.9), m.flash / 0.06, v3(5.0, 1.5, 0.7), 6.5))
+            spots.push((m.view().at(m.eye(), 0.15, -0.05, 0.9), m.flash / 0.06, v3(12.0, 6.2, 2.4), 8.0))
         }
     }
     for i in 0..4 { if i < spots.len() { put(mut s.uniforms, spots[i].0, spots[i].1) } else { put(mut s.uniforms, v3(0.0, -99.0, 0.0), 0.0) } }
     for i in 0..4 { if i < spots.len() { put(mut s.uniforms, spots[i].2, spots[i].3) } else { put(mut s.uniforms, v3(0.0, 0.0, 0.0), 0.01) } }
     let grey: f32 = if g == .Play && !me.alive && s.photo.is_none() { 0.7 } else { 0.0 }
-    put(mut s.uniforms, v3(grey, 0.0, w), h)
+    put(mut s.uniforms, v3(grey, s.game.soak, w), h)
+    put(mut s.uniforms, v3(if live { s.game.splash } else { 0.0 }, s.game.splash_no * 13.0, 0.0), s.game.storm)
 }
 
 fn Session.fill_cues(mut s: Session, cam: Camera) {
@@ -225,18 +273,19 @@ pub fn bod_sound(handle: u64, k: u32) -> bool {
     true
 }
 
-/// Planes 0-4 are prop instances by mesh, then soldiers, decals, HUD, uniforms, sound cues and
-/// scratch. Copies as much as fits and returns the plane's full length, so an empty `out` asks.
+/// Planes 0-5 are prop instances by mesh, then bodies, decals, HUD, uniforms, sound cues, scratch
+/// and puffs. Copies as much as fits and returns the plane's full length, so an empty `out` asks.
 @export("bod_read")
 pub fn bod_read(handle: u64, plane: u32, mut out: [f32]) -> u32 {
     let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
     let n = match plane {
-        5 => copy_out(s.scene.men, mut out),
-        6 => copy_out(s.scene.decals, mut out),
-        7 => copy_out(s.scene.hud, mut out),
-        8 => copy_out(s.uniforms, mut out),
-        9 => copy_out(s.cues, mut out),
-        10 => copy_out(s.scratch, mut out),
+        6 => copy_out(s.scene.men, mut out),
+        7 => copy_out(s.scene.decals, mut out),
+        8 => copy_out(s.scene.hud, mut out),
+        9 => copy_out(s.uniforms, mut out),
+        10 => copy_out(s.cues, mut out),
+        11 => copy_out(s.scratch, mut out),
+        12 => copy_out(s.scene.puffs, mut out),
         _ => copy_out(s.scene.props[plane.to_u64() % MESHES], mut out),
     }
     std.hot.box_put<Session>(handle, move s)
@@ -249,8 +298,17 @@ fn copy_out(from: [f32], mut out: [f32]) -> u32 {
     from.len().to_u32()
 }
 
+/// Takes the width of each letter in the font sheet, as a share of a capital's height.
+@export("bod_font")
+pub fn bod_font(handle: u64, widths: [f32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    for i in 0..widths.len() { if i < s.scene.widths.len() { s.scene.widths[i] = widths[i] } }
+    std.hot.box_put<Session>(handle, move s)
+    true
+}
+
 /// Match facts for the page: 0 phase (0 menu, 1 play, 2 over), 1 and 2 scores, 3 your kills,
-/// 4 your deaths, 5 your blood.
+/// 4 your deaths, 5 your blood, 6 how hard a controller should shake, 7 how hard it is raining blood.
 @export("bod_fact")
 pub fn bod_fact(handle: u64, k: u32) -> f32 {
     let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0.0 }
@@ -260,7 +318,9 @@ pub fn bod_fact(handle: u64, k: u32) -> f32 {
         2 => s.game.score[1].to_f32(),
         3 => s.game.men[0].kills.to_f32(),
         4 => s.game.men[0].deaths.to_f32(),
-        _ => s.game.men[0].hp,
+        5 => s.game.men[0].hp,
+        6 => maxf(s.game.thump, s.game.shake),
+        _ => s.game.storm,
     }
     std.hot.box_put<Session>(handle, move s)
     v
@@ -280,6 +340,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = bod_sound(h, 0)
         let _ = bod_read(h, 0, mut one)
         let _ = bod_fact(h, 0)
+        let _ = bod_font(h, one)
     }
     77
 }

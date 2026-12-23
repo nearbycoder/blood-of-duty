@@ -1,8 +1,11 @@
 // The browser's half of Blood of Duty. The game itself (rules, bots, geometry, HUD, sound) is
 // Blood, compiled to game.wasm. This file only uploads what the game hands over and draws it.
 
-const PLANE = { men: 5, decals: 6, hud: 7, uniforms: 8, cues: 9, scratch: 10 };
-const MESHES = 5, INST = 24, MAN = 132, DECAL = 12, HUD = 12, INPUTS = 18, SOUNDS = 21, AMBIENCE = 20;
+const PLANE = { men: 6, decals: 7, hud: 8, uniforms: 9, cues: 10, scratch: 11, puffs: 12 };
+const MESHES = 6, INST = 24, MAN = 200, CAPS = 20, DECAL = 12, HUD = 12, PUFF = 12, RAIN = 3200;
+const INPUTS = 19, SOUNDS = 24, AMBIENCE = 23;
+/** The letters the display uses, in the order the game numbers them. */
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:!?-+/%'()";
 const SHADOW = 3072, SAMPLES = 4, HDR = 'rgba16float', DEPTH = 'depth32float';
 
 /** The compiled game: a handle, and typed-array views of the planes it fills. */
@@ -43,6 +46,11 @@ class Game {
   sound(k) { this.x.bod_sound(this.h, k); return this.read(PLANE.scratch).slice(); }
   /** Fixes the camera for a screenshot; a field of view of 0 hands it back. */
   photo(x, y, z, yaw, pitch, fov) { this.x.bod_photo(this.h, x, y, z, yaw, pitch, fov); }
+  /** Tells the game how wide each letter is, as a share of a capital's height. */
+  widths(list) {
+    new Float32Array(this.x.memory.buffer, this.buf, list.length).set(list);
+    this.x.bod_font(this.h, this.buf, list.length);
+  }
   man(i, k) { return this.x.bod_man(this.h, i, k); }
   fact(k) { return this.x.bod_fact(this.h, k); }
   get phase() { return ['menu', 'play', 'over'][this.fact(0)]; }
@@ -69,6 +77,7 @@ class Speakers {
   volume(v) { this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); }
   ambience(v) { this.bed.gain.setTargetAtTime(v, this.ctx.currentTime, 0.5); }
   play(cues) {
+    if (this.ctx.state !== 'running') return; // or they would all go off at once later
     for (let i = 0; i < cues.length && this.live < 40; i += 4) {
       const src = new AudioBufferSourceNode(this.ctx, { buffer: this.sounds[cues[i]], playbackRate: cues[i + 3] });
       const gain = new GainNode(this.ctx, { gain: cues[i + 2] * 0.6 }), pan = new StereoPannerNode(this.ctx, { pan: cues[i + 1] });
@@ -78,6 +87,29 @@ class Speakers {
       src.start();
     }
   }
+}
+
+/** Draws the font sheet: 8 by 6 square cells at five sizes, so small text stays crisp. */
+async function letters() {
+  const font = (px) => `800 ${px}px Archivo, 'Arial Narrow', sans-serif`;
+  await document.fonts?.load(font(64)).catch(() => {});
+  const levels = [], widths = [];
+  for (let cell = 128; cell >= 8; cell /= 2) {
+    const c = new OffscreenCanvas(cell * 8, cell * 6), x = c.getContext('2d', { willReadFrequently: true });
+    x.font = font(cell * 0.9);
+    if ('fontStretch' in x) x.fontStretch = 'condensed';
+    // Capitals should stand 0.62 of a cell tall whatever font we ended up with.
+    const cap = x.measureText('H').actualBoundingBoxAscent || cell * 0.63;
+    x.font = font(cell * 0.9 * cell * 0.62 / cap);
+    if ('fontStretch' in x) x.fontStretch = 'condensed';
+    x.fillStyle = '#fff';
+    [...LETTERS].forEach((l, i) => {
+      if (cell === 128) widths.push(x.measureText(l).width / (cell * 0.62));
+      x.fillText(l, (i % 8 + 0.1) * cell, (Math.floor(i / 8) + 0.8) * cell);
+    });
+    levels.push(x.getImageData(0, 0, cell * 8, cell * 6));
+  }
+  return { levels, widths };
 }
 
 /** Owns the GPU: pipelines, buffers that grow on demand, and the frame graph. */
@@ -101,6 +133,7 @@ class Renderer {
     this.buffers = new Map();
     this.groups = new Map();
     this.size = [0, 0];
+    this.flood = 0; // how far blood has run down the screen, for the menus
   }
   async build(code) {
     const d = this.device, module = d.createShaderModule({ code });
@@ -110,6 +143,11 @@ class Renderer {
       color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
       alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
     };
+    const colour = { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' };
+    // The scene's alpha is dryness: wet decals pull it down, bodies push it up, mist leaves it be.
+    const wets = { color: colour, alpha: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' } };
+    const airy = { color: colour, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
+    const solid = { color: { srcFactor: 'one', dstFactor: 'zero' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
     const make = (vs, fs, o = {}) => d.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module, entryPoint: vs },
@@ -119,32 +157,46 @@ class Renderer {
       multisample: { count: o.samples ?? 1, alphaToCoverageEnabled: !!o.a2c },
     });
     const main = { depth: 'greater', samples: SAMPLES };
-    const names = ['propShadow', 'manShadow', 'sky', 'prop', 'man', 'decal', 'bright', 'blurx', 'blury', 'post', 'hud'];
+    const names = ['propShadow', 'manShadow', 'sky', 'prop', 'man', 'decal', 'bright', 'blurx', 'blury', 'post', 'hud', 'puff', 'rain', 'ao', 'resolve'];
     const made = await Promise.all([
       make('prop_shadow', null, { depth: 'less', bias: 1 }),
       make('man_shadow', null, { depth: 'less', bias: 1 }),
       make('full_vs', 'sky_fs', { depth: 'always', write: false, samples: SAMPLES }),
       make('prop_vs', 'prop_fs', main),
-      make('man_vs', 'man_fs', { ...main, cull: 'front', a2c: true }),
-      make('decal_vs', 'decal_fs', { ...main, write: false, blend: over }),
+      make('man_vs', 'man_fs', { ...main, cull: 'front', a2c: true, blend: solid }),
+      make('decal_vs', 'decal_fs', { ...main, write: false, blend: wets }),
       make('full_vs', 'bright_fs'),
       make('full_vs', 'blurx_fs'),
       make('full_vs', 'blury_fs'),
       make('full_vs', 'post_fs', { format: this.format }),
       make('hud_vs', 'hud_fs', { format: this.format, blend: over }),
+      make('puff_vs', 'puff_fs', { ...main, write: false, blend: airy }),
+      make('rain_vs', 'rain_fs', { ...main, write: false, blend: airy }),
+      make('full_vs', 'ao_fs', { format: 'r8unorm' }),
+      make('full_vs', 'resolve_fs'),
     ]);
     this.pipe = Object.fromEntries(names.map((n, i) => [n, made[i]]));
-    this.linear = d.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    this.linear = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' });
     this.compare = d.createSampler({ magFilter: 'linear', minFilter: 'linear', compare: 'less-equal' });
     this.shadow = this.texture([SHADOW, SHADOW], DEPTH);
-    this.upload('uniforms', new Float32Array(60), GPUBufferUsage.UNIFORM);
+    this.upload('uniforms', new Float32Array(64), GPUBufferUsage.UNIFORM);
+  }
+  /** Uploads the font sheet, one mip level per size. */
+  font(levels) {
+    const t = this.device.createTexture({ size: [levels[0].width, levels[0].height], format: 'r8unorm', mipLevelCount: levels.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+    levels.forEach((img, mipLevel) => {
+      const ink = new Uint8Array(img.width * img.height);
+      for (let i = 0; i < ink.length; i++) ink[i] = img.data[i * 4 + 3];
+      this.device.queue.writeTexture({ texture: t, mipLevel }, ink, { bytesPerRow: img.width }, [img.width, img.height]);
+    });
+    this.sheet = t.createView();
   }
   meshes(list) {
     list.forEach((v, k) => this.upload(`mesh${k}`, v));
     this.counts = list.map((v) => v.length / 8);
   }
   texture([w, h], format, sampleCount = 1) {
-    return this.device.createTexture({ size: [w, h], format, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | (sampleCount === 1 ? GPUTextureUsage.TEXTURE_BINDING : 0) });
+    return this.device.createTexture({ size: [w, h], format, sampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
   }
   resize(w, h) {
     if (w === this.size[0] && h === this.size[1]) return;
@@ -152,9 +204,9 @@ class Renderer {
     this.size = [w, h];
     this.canvas.width = w;
     this.canvas.height = h;
-    const q = [Math.max(1, w >> 2), Math.max(1, h >> 2)];
-    this.targets = [this.texture([w, h], HDR, SAMPLES), this.texture([w, h], DEPTH, SAMPLES), this.texture([w, h], HDR), this.texture(q, HDR), this.texture(q, HDR)];
-    [this.colour, this.depth, this.scene, this.glowA, this.glowB] = this.targets.map((t) => t.createView());
+    const q = [Math.max(1, w >> 2), Math.max(1, h >> 2)], half = [Math.max(1, w >> 1), Math.max(1, h >> 1)];
+    this.targets = [this.texture([w, h], HDR, SAMPLES), this.texture([w, h], DEPTH, SAMPLES), this.texture([w, h], HDR), this.texture(q, HDR), this.texture(q, HDR), this.texture(half, 'r8unorm'), this.texture([w, h], HDR)];
+    [this.colour, this.depth, this.scene, this.glowA, this.glowB, this.shade, this.lit] = this.targets.map((t) => t.createView());
     this.groups.clear();
   }
   /** Writes `data` to the named buffer, making a bigger one if it no longer fits. */
@@ -186,12 +238,14 @@ class Renderer {
       n.props[k] = v.length / INST;
       this.upload(`props${k}`, v);
     }
-    for (const [name, size] of [['men', MAN], ['decals', DECAL], ['hud', HUD]]) {
+    for (const [name, size] of [['men', MAN], ['decals', DECAL], ['hud', HUD], ['puffs', PUFF]]) {
       const v = game.read(PLANE[name]);
       n[name] = v.length / size;
       this.upload(name, v);
     }
-    this.upload('uniforms', game.read(PLANE.uniforms), GPUBufferUsage.UNIFORM);
+    const uni = game.read(PLANE.uniforms);
+    uni[62] = this.flood;
+    this.upload('uniforms', uni, GPUBufferUsage.UNIFORM);
 
     const enc = this.device.createCommandEncoder();
     const shade = { 1: this.shadowView ??= this.shadow.createView(), 2: this.compare };
@@ -203,13 +257,13 @@ class Renderer {
     }
     if (n.men) {
       this.bind(sh, 'manShadow', '', { 0: 'uniforms', 4: 'mesh1', 6: 'men' });
-      sh.draw(this.counts[1], n.men * 14);
+      sh.draw(this.counts[1], n.men * CAPS);
     }
     sh.end();
 
     const p = enc.beginRenderPass({
       colorAttachments: [{ view: this.colour, resolveTarget: this.scene, loadOp: 'clear', storeOp: 'discard' }],
-      depthStencilAttachment: { view: this.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+      depthStencilAttachment: { view: this.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
     this.bind(p, 'sky', '', { 0: 'uniforms' });
     p.draw(3);
@@ -224,8 +278,14 @@ class Renderer {
     }
     if (n.men) {
       this.bind(p, 'man', '', { 0: 'uniforms', ...shade, 4: 'mesh0', 6: 'men' });
-      p.draw(36, n.men);
+      p.draw(this.counts[0], n.men);
     }
+    if (n.puffs) {
+      this.bind(p, 'puff', '', { 0: 'uniforms', ...shade, 12: 'puffs' });
+      p.draw(6, n.puffs);
+    }
+    this.bind(p, 'rain', '', { 0: 'uniforms' });
+    p.draw(6, RAIN);
     p.end();
 
     const full = (view, pipe, slots, after) => {
@@ -235,12 +295,14 @@ class Renderer {
       after?.(f);
       f.end();
     };
-    full(this.glowA, 'bright', { 3: this.linear, 9: this.scene });
+    full(this.shade, 'ao', { 0: 'uniforms', 11: this.depth });
+    full(this.lit, 'resolve', { 0: 'uniforms', 3: this.linear, 9: this.scene, 10: this.shade, 11: this.depth });
+    full(this.glowA, 'bright', { 3: this.linear, 9: this.lit });
     full(this.glowB, 'blurx', { 3: this.linear, 9: this.glowA });
     full(this.glowA, 'blury', { 3: this.linear, 9: this.glowB });
-    full(this.ctx.getCurrentTexture().createView(), 'post', { 0: 'uniforms', 3: this.linear, 9: this.scene, 10: this.glowA }, (f) => {
+    full(this.ctx.getCurrentTexture().createView(), 'post', { 0: 'uniforms', 3: this.linear, 9: this.lit, 10: this.glowA }, (f) => {
       if (!n.hud) return;
-      this.bind(f, 'hud', '', { 0: 'uniforms', 8: 'hud' });
+      this.bind(f, 'hud', '', { 0: 'uniforms', 3: this.linear, 8: 'hud', 9: this.sheet });
       f.draw(6, n.hud);
     });
     this.device.queue.submit([enc.finish()]);
@@ -248,11 +310,13 @@ class Renderer {
 }
 
 /** What the player is holding down, in the order the game reads it. */
-export const idle = () => ({ ahead: 0, side: 0, sprint: 0, crouch: 0, jump: 0, fire: 0, aim: 0, reload: 0, slap: 0, toss: 0, rain: 0, pick: 3, turn: 0, tilt: 0 });
+export const idle = () => ({ ahead: 0, side: 0, sprint: 0, crouch: 0, jump: 0, fire: 0, aim: 0, reload: 0, slap: 0, toss: 0, rain: 0, pick: 3, turn: 0, tilt: 0, pad: 0 });
 
 export class Engine {
   static async boot(canvas, { base = './', seed = Date.now(), maxScale = 2 } = {}) {
-    const [game, gpu] = await Promise.all([Game.load(`${base}game.wasm`, seed), Renderer.open(canvas, `${base}shaders.wgsl`)]);
+    const [game, gpu, font] = await Promise.all([Game.load(`${base}game.wasm`, seed), Renderer.open(canvas, `${base}shaders.wgsl`), letters()]);
+    gpu.font(font.levels);
+    game.widths(font.widths);
     gpu.meshes(Array.from({ length: MESHES }, (_, k) => game.mesh(k)));
     return new Engine(canvas, game, gpu, maxScale);
   }
@@ -272,7 +336,7 @@ export class Engine {
     this.gpu.resize(Math.min(limit, Math.max(1, Math.round(w * scale))), Math.min(limit, Math.max(1, Math.round(h * scale))));
     // The HUD is laid out on a canvas at least 720 points tall, so it shrinks on small windows.
     const pts = Math.max(1, 720 / h, 1080 / w), i = input;
-    this.game.frame([w * pts, h * pts, this.gpu.size[1], i.ahead, i.side, i.sprint, i.crouch, i.jump, i.fire, i.aim, i.reload, i.slap, i.toss, i.rain, i.pick, i.turn, i.tilt, this.paused ? 0 : dt]);
+    this.game.frame([w * pts, h * pts, this.gpu.size[1], i.ahead, i.side, i.sprint, i.crouch, i.jump, i.fire, i.aim, i.reload, i.slap, i.toss, i.rain, i.pick, i.turn, i.tilt, this.paused ? 0 : dt, i.pad]);
     this.speakers?.play(this.game.read(PLANE.cues));
     this.gpu.draw(this.game);
   }

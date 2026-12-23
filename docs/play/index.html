@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Play Blood of Duty</title>
-<meta name="description" content="Five on five, everyone made of blood. Runs in your browser with WebGPU.">
-<meta name="theme-color" content="#14060a">
+<meta name="description" content="Five on five, everyone made of blood. Mouse and keyboard or controller. Runs in your browser with WebGPU.">
+<meta name="theme-color" content="#0b0304">
 <link rel="icon" href="../assets/icon.svg">
 <link rel="preload" href="../assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="play.css">
@@ -13,50 +13,74 @@
 <body>
 <canvas id="view" aria-label="Game view"></canvas>
 
-<main id="menu" class="sheet" hidden>
-  <form class="label" id="panel">
-    <header>
-      <h1 id="title">Blood of Duty</h1>
-      <p id="lede">First squad to spill sixty wins. You have eight minutes.</p>
-    </header>
-    <div class="acts">
+<main id="menu" hidden>
+  <form id="panel">
+    <h1 id="title">Blood of Duty</h1>
+    <p id="lede">First squad to spill sixty wins. You have eight minutes.</p>
+    <nav id="nav" aria-label="Menu">
       <button type="submit" id="go">Deploy</button>
-      <button type="button" id="restart" class="quiet" hidden>Restart match</button>
-      <a href="../" class="quiet" id="leave">Leave</a>
+      <button type="button" id="restart" hidden>Restart match</button>
+      <button type="button" data-tab="controls" aria-controls="controls">Controls</button>
+      <button type="button" data-tab="settings" aria-controls="settings">Settings</button>
+      <a href="../" id="leave">Leave</a>
+    </nav>
+  </form>
+
+  <section id="controls" class="side" aria-label="Controls">
+    <div class="thumbs">
+      <div id="art"></div>
+      <p class="tip">Using <b id="which">Controller</b>. Press anything and it lights up here. <button type="button" id="map">Buttons wrong? Set them up</button></p>
     </div>
-    <div class="cols">
+    <div class="desk">
       <dl class="keys">
         <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
-        <div><dt><kbd>Shift</kbd></dt><dd>Sprint</dd></div>
-        <div><dt><kbd>Space</kbd></dt><dd>Jump</dd></div>
-        <div><dt><kbd>C</kbd></dt><dd>Crouch</dd></div>
         <div><dt><kbd>Click</kbd></dt><dd>Fire</dd></div>
+        <div><dt><kbd>Shift</kbd></dt><dd>Sprint</dd></div>
         <div><dt><kbd>Right click</kbd></dt><dd>Aim</dd></div>
+        <div><dt><kbd>Space</kbd></dt><dd>Jump</dd></div>
         <div><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Choose gun</dd></div>
+        <div><dt><kbd>C</kbd></dt><dd>Crouch</dd></div>
         <div><dt><kbd>R</kbd></dt><dd>Reload</dd></div>
         <div><dt><kbd>V</kbd></dt><dd>Slap with a blood bag</dd></div>
         <div><dt><kbd>G</kbd></dt><dd>Throw a blood bag</dd></div>
         <div><dt><kbd>F</kbd></dt><dd>Transfusion, after five kills in one life</dd></div>
         <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
       </dl>
-      <fieldset>
-        <legend>Settings</legend>
-        <label>Look speed <input type="range" id="sens" min="0.2" max="3" step="0.05"></label>
-        <label>Volume <input type="range" id="vol" min="0" max="1" step="0.02"></label>
-        <label>Sharpness <select id="sharp"><option value="2">High</option><option value="1.25">Medium</option><option value="0.75">Low</option></select></label>
-        <label class="tick"><input type="checkbox" id="invert"> Invert vertical look</label>
-      </fieldset>
+      <p class="tip">Got a controller? Plug it in and press any button.</p>
     </div>
-  </form>
-</main>
+  </section>
 
-<div id="load" class="sheet" role="status"><p>Filling the bags</p></div>
+  <section id="settings" class="side" aria-label="Settings" hidden>
+    <label class="desk">Mouse speed <input type="range" id="sens" min="0.2" max="3" step="0.05"></label>
+    <label class="thumbs">Stick speed <input type="range" id="stick" min="0.3" max="2.5" step="0.05"></label>
+    <label>Volume <input type="range" id="vol" min="0" max="1" step="0.02"></label>
+    <label>Sharpness <select id="sharp"><option value="2">High</option><option value="1.25">Medium</option><option value="0.75">Low</option></select></label>
+    <label class="tick"><input type="checkbox" id="invert"> Invert vertical look</label>
+    <label class="tick thumbs"><input type="checkbox" id="rumble"> Rumble</label>
+  </section>
+
+  <section class="side" id="teach" aria-live="polite" hidden>
+    <p id="count"></p>
+    <h2 id="ask"></h2>
+    <p>Let go of everything between presses. If your controller lacks one, skip it.</p>
+    <div class="acts">
+      <button type="button" id="skip">Skip this one</button>
+      <button type="button" id="forget">Use the default layout</button>
+      <button type="button" id="stop">Cancel</button>
+    </div>
+  </section>
+
+  <p id="keys" class="thumbs" aria-hidden="true"></p>
+</main>
+<p id="hush" role="status" hidden>Click or press any key once to turn the sound on</p>
+
+<div id="load" class="sheet" role="status"><p id="wait">Filling the bags</p><a href="../" id="back" hidden>Back to the front page</a></div>
 <div id="fail" class="sheet" role="alert" hidden>
-  <div class="label">
+  <div>
     <h1>No pulse</h1>
     <p id="why"></p>
     <p>Blood of Duty needs WebGPU. Current desktop versions of Chrome, Edge and Safari have it.</p>
-    <div class="acts"><a href="../" class="quiet">Back to the front page</a></div>
+    <a href="../">Back to the front page</a>
   </div>
 </div>
 <script type="module" src="play.js"></script>

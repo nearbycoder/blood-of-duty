@@ -2,33 +2,12 @@
 /// one quad; the shader draws the shape its number asks for.
 namespace bloodofduty
 
-const RED: V3 = V3 { x: 0.93, y: 0.10, z: 0.09 }
-const BLUE: V3 = V3 { x: 0.46, y: 0.40, z: 1.0 }
-const PALE: V3 = V3 { x: 0.98, y: 0.94, z: 0.88 }
-const INK: V3 = V3 { x: 0.05, y: 0.01, z: 0.015 }
+const RED: V3 = V3 { x: 0.86, y: 0.07, z: 0.06 }
+const BLUE: V3 = V3 { x: 0.50, y: 0.66, z: 0.84 }
+const PALE: V3 = V3 { x: 0.90, y: 0.88, z: 0.84 }
+const INK: V3 = V3 { x: 0.012, y: 0.010, z: 0.010 }
 
 const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:!?-+/%'()"
-/// Seven rows of five bits per letter, in the order of `LETTERS`.
-const BITS: [u8; 336] = [
-    14, 17, 17, 31, 17, 17, 17,  30, 17, 17, 30, 17, 17, 30,  14, 17, 16, 16, 16, 17, 14,
-    30, 17, 17, 17, 17, 17, 30,  31, 16, 16, 30, 16, 16, 31,  31, 16, 16, 30, 16, 16, 16,
-    14, 17, 16, 23, 17, 17, 15,  17, 17, 17, 31, 17, 17, 17,  14, 4, 4, 4, 4, 4, 14,
-    7, 2, 2, 2, 2, 18, 12,  17, 18, 20, 24, 20, 18, 17,  16, 16, 16, 16, 16, 16, 31,
-    17, 27, 21, 21, 17, 17, 17,  17, 17, 25, 21, 19, 17, 17,  14, 17, 17, 17, 17, 17, 14,
-    30, 17, 17, 30, 16, 16, 16,  14, 17, 17, 17, 21, 18, 13,  30, 17, 17, 30, 20, 18, 17,
-    15, 16, 16, 14, 1, 1, 30,  31, 4, 4, 4, 4, 4, 4,  17, 17, 17, 17, 17, 17, 14,
-    17, 17, 17, 17, 17, 10, 4,  17, 17, 17, 21, 21, 21, 10,  17, 17, 10, 4, 10, 17, 17,
-    17, 17, 17, 10, 4, 4, 4,  31, 1, 2, 4, 8, 16, 31,
-    14, 17, 17, 17, 17, 17, 14,  4, 12, 4, 4, 4, 4, 14,  14, 17, 1, 2, 4, 8, 31,
-    31, 2, 4, 2, 1, 17, 14,  2, 6, 10, 18, 31, 2, 2,  31, 16, 30, 1, 1, 17, 14,
-    6, 8, 16, 30, 17, 17, 14,  31, 1, 2, 4, 8, 8, 8,  14, 17, 17, 14, 17, 17, 14,
-    14, 17, 17, 15, 1, 2, 12,
-    0, 0, 0, 0, 0, 12, 12,  0, 0, 0, 0, 12, 4, 8,  0, 12, 12, 0, 12, 12, 0,
-    4, 4, 4, 4, 4, 0, 4,  14, 17, 1, 2, 4, 0, 4,  0, 0, 0, 31, 0, 0, 0,
-    0, 4, 4, 31, 4, 4, 0,  0, 1, 2, 4, 8, 16, 0,  24, 25, 2, 4, 8, 19, 3,
-    12, 4, 8, 0, 0, 0, 0,  2, 4, 8, 8, 8, 4, 2,  8, 4, 2, 2, 2, 4, 8,
-]
-
 pub fn man_name(i: u64) -> str {
     match i {
         0 => "YOU", 1 => "HEMO", 2 => "PLATELET", 3 => "SCAB", 4 => "RUSTY",
@@ -50,27 +29,34 @@ fn Scene.quad(mut s: Scene, x: f32, y: f32, w: f32, h: f32, col: V3, a: f32, kin
     put(mut s.hud, v3(kind, p, q), 0.0)
 }
 
-pub fn text_width(t: str, size: f32) -> f32 { t.len().to_f32() * size * 0.72 }
+/// How wide `t` comes out in capitals `size` points tall.
+pub fn Scene.wide(s: Scene, t: str, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for c in std.bytes.of_str(t) {
+        let g = glyph(c)
+        w += if g < 48 { s.widths[g] + 0.045 } else { 0.30 }
+    }
+    w * size
+}
 
-/// Writes `t` with letters `size` points tall. Returns nothing drawn for spaces.
+/// Writes `t` with letters `size` points tall. The sheet's cells are square, with the capital
+/// standing from 0.18 to 0.80 down them and starting 0.1 in.
 fn Scene.text(mut s: Scene, t: str, x: f32, y: f32, size: f32, col: V3, a: f32, side: Side) {
-    let wide = text_width(t, size)
+    let wide = s.wide(t, size)
     let left = match side { .Left => x, .Centre => x - wide * 0.5, .Right => x - wide }
-    let cell = size * 8.0 / 7.0
+    let cell = size / 0.62
     // A dark twin underneath keeps letters readable over anything.
     for pass in 0..2 {
-        let off = if pass == 0 { maxf(size * 0.07, 1.0) } else { 0.0 }
+        let off = if pass == 0 { maxf(size * 0.06, 1.0) } else { 0.0 }
         let at = left
         for c in std.bytes.of_str(t) {
             let g = glyph(c)
-            if g < 48 {
-                let hi: u64 = 0
-                let lo: u64 = 0
-                for r in 0..4 { hi = hi * 32 + BITS[g * 7 + r].to_u64() }
-                for r in 4..7 { lo = lo * 32 + BITS[g * 7 + r].to_u64() }
-                s.quad(at + off, y + off, size * 6.0 / 7.0, cell, if pass == 0 { INK } else { col }, if pass == 0 { a * 0.75 } else { a }, 1.0, hi.to_f32(), lo.to_f32())
+            if g >= 48 {
+                at += size * 0.30
+                continue
             }
-            at += size * 0.72
+            s.quad(at - cell * 0.1 + off, y - cell * 0.18 + off, cell, cell, if pass == 0 { INK } else { col }, if pass == 0 { a * 0.7 } else { a }, 1.0, g.to_f32(), 0.0)
+            at += size * (s.widths[g] + 0.045)
         }
     }
 }
@@ -81,15 +67,14 @@ fn glyph(c: u8) -> u64 {
 }
 
 /// Lays out the whole display on a `w` x `h` point canvas.
-pub fn Scene.display(mut s: Scene, g: Game, w: f32, h: f32) {
+pub fn Scene.display(mut s: Scene, g: Game, cam: Camera, w: f32, h: f32, pad: u64) {
     if g.phase == .Menu { return }
     if g.phase == .Over {
         s.scoreboard(g, w, h)
         return
     }
     let m = g.men[0]
-    let low = if m.alive { clampf(1.0 - m.hp / 45.0, 0.0, 1.0) } else { 0.0 }
-    if low > 0.0 { s.quad(0.0, 0.0, w, 30.0 + 90.0 * low, v3(0.34, 0.0, 0.01), 0.85, 8.0, 0.0, 0.0) }
+    s.friends(g, cam, w, h)
     s.score_bar(g, w)
     s.radar(g)
     s.feed(g, w)
@@ -102,13 +87,116 @@ pub fn Scene.display(mut s: Scene, g: Game, w: f32, h: f32) {
         return
     }
     s.sights(g, m, w, h)
-    s.vitals(g, m, h)
-    s.weapon(m, w, h)
+    s.vitals(g, m, h, pad)
+    s.weapon(m, w, h, pad)
+    s.hints(g, m, w, h, pad)
+    if g.pouring && g.storm < 0.98 { s.text("IT IS RAINING BLOOD", w * 0.5, 72.0, 20.0, RED, minf(g.storm * 4.0, minf((0.98 - g.storm) * 5.0, 1.0)), .Centre) }
     if g.banner > 0.0 {
         let a = minf(g.banner * 2.0, 1.0)
         let msg = if g.rush_ready { "TRANSFUSION READY" } else { "TRANSFUSION INBOUND" }
         s.text(msg, w * 0.5, h * 0.24, 32.0, RED, a, .Centre)
-        if g.rush_ready { s.text("AIM AND PRESS F", w * 0.5, h * 0.24 + 46.0, 15.0, PALE, a, .Centre) }
+        if g.rush_ready { s.prompt(.Up, "CALL IT IN WHERE YOU ARE LOOKING", w * 0.5, h * 0.24 + 58.0, a, pad, .Centre) }
+    }
+}
+
+/// Things to press, named for the controller button that does them.
+@derive(Copy, Eq)
+enum Key { A, B, X, Y, Lb, Rb, Lt, Rt, Up }
+
+/// How wide a key comes out when it is `size` tall.
+fn Scene.key_wide(s: Scene, k: Key, size: f32, pad: u64) -> f32 {
+    if pad > 0 { return match k { .Lb | .Rb | .Lt | .Rt => size * 1.55, _ => size } }
+    match k { .Lt | .Rt => size * 2.9, _ => size }
+}
+
+/// Draws a button the way it looks in your hands: coloured letters, shapes, or a key cap. `x` is
+/// its left edge and `y` its middle.
+fn Scene.key(mut s: Scene, k: Key, x: f32, y: f32, size: f32, a: f32, pad: u64) {
+    let wide = s.key_wide(k, size, pad)
+    let top = y - size * 0.5
+    let round = pad > 0 && (k == .A || k == .B || k == .X || k == .Y)
+    if round {
+        let ink = match k { .A => v3(0.36, 0.72, 0.20), .B => v3(0.84, 0.15, 0.12), .X => v3(0.13, 0.42, 0.86), _ => v3(0.95, 0.70, 0.08) }
+        let shape: f32 = match k { .A => 0.0, .B => 1.0, .X => 2.0, _ => 3.0 }
+        if pad == 1 {
+            s.quad(x, top, size, size, ink, a, 10.0, size * 0.5, 1.0)
+            s.text(match k { .A => "A", .B => "B", .X => "X", _ => "Y" }, x + size * 0.5, y - size * 0.29, size * 0.58, v3(1.0, 1.0, 1.0), a, .Centre)
+        } else {
+            let own = match k { .A => v3(0.45, 0.62, 0.95), .B => v3(0.95, 0.35, 0.32), .X => v3(0.92, 0.52, 0.76), _ => v3(0.25, 0.80, 0.66) }
+            s.quad(x, top, size, size, v3(0.07, 0.07, 0.08), a, 10.0, size * 0.5, 1.0)
+            s.quad(x + size * 0.2, top + size * 0.2, size * 0.6, size * 0.6, own, a, 11.0, shape, 0.0)
+        }
+        return
+    }
+    if pad > 0 && k == .Up {
+        s.quad(x, top, size, size, PALE, a, 12.0, 0.0, 0.0)
+        return
+    }
+    let word = if pad == 1 { match k { .Lb => "LB", .Rb => "RB", .Lt => "LT", _ => "RT" } } else if pad == 2 { match k { .Lb => "L1", .Rb => "R1", .Lt => "L2", _ => "R2" } }
+        else { match k { .A => "_", .B => "C", .X => "R", .Y => "1", .Lb => "V", .Rb => "G", .Lt => "RIGHT", .Rt => "CLICK", .Up => "F" } }
+    s.quad(x, top, wide, size, PALE, a, 10.0, size * (if pad > 0 { 0.36 } else { 0.18 }), 0.0)
+    let letter = size * 0.50
+    // Dark on light needs no shadow, so these letters go down once.
+    let at = x + wide * 0.5 - s.wide(word, letter) * 0.5
+    let cell = letter / 0.62
+    for c in std.bytes.of_str(word) {
+        let g = glyph(c)
+        if g >= 48 { continue }
+        s.quad(at - cell * 0.1, y - letter * 0.5 - cell * 0.18, cell, cell, INK, a, 1.0, g.to_f32(), 0.0)
+        at += letter * (s.widths[g] + 0.045)
+    }
+}
+
+/// A key and what it does.
+fn Scene.prompt(mut s: Scene, k: Key, t: str, x: f32, y: f32, a: f32, pad: u64, side: Side) {
+    let size: f32 = 24.0
+    let wide = s.key_wide(k, size, pad)
+    let all = wide + 8.0 + s.wide(t, 13.0)
+    let left = match side { .Left => x, .Centre => x - all * 0.5, .Right => x - all }
+    s.key(k, left, y, size, a, pad)
+    s.text(t, left + wide + 8.0, y - 6.5, 13.0, PALE, a, .Left)
+}
+
+/// Says which button would help right now, and goes over the controls as a match starts.
+fn Scene.hints(mut s: Scene, g: Game, m: Man, w: f32, h: f32, pad: u64) {
+    let a = arm(m.arm)
+    let y = h * 0.5 + 92.0
+    let close = false
+    for j in SQUAD..MEN {
+        let o = g.men[j]
+        let to = o.chest().sub(m.eye())
+        if o.alive && to.len() < 2.5 && to.norm().dot(m.view().f) > 0.5 { close = true }
+    }
+    if close && m.slap <= 0.0 { s.prompt(.Lb, "SLAP", w * 0.5, y, 0.95, pad, .Centre) }
+    else if m.reload <= 0.0 && m.ammo[m.arm] * 4 <= a.mag { s.prompt(.X, "RELOAD", w * 0.5, y, 0.95, pad, .Centre) }
+    let since = MATCH_SECONDS - g.left
+    if since > 9.0 { return }
+    let show = minf(1.0, (9.0 - since) * 1.5)
+    let row = [(Key.Lt, "AIM"), (.Rt, "FIRE"), (.Lb, "SLAP"), (.Rb, "THROW BAG"), (.X, "RELOAD")]
+    let total: f32 = -30.0
+    for r in row { total += s.key_wide(r.0, 24.0, pad) + 8.0 + s.wide(r.1, 13.0) + 30.0 }
+    let x = w * 0.5 - total * 0.5
+    for r in row {
+        s.prompt(r.0, r.1, x, h - 190.0, show, pad, .Left)
+        x += s.key_wide(r.0, 24.0, pad) + 8.0 + s.wide(r.1, 13.0) + 30.0
+    }
+}
+
+/// A small mark over each squadmate, so you don't have to guess in the dark.
+fn Scene.friends(mut s: Scene, g: Game, cam: Camera, w: f32, h: f32) {
+    let tan = sinf(cam.fov * 0.5) / cosf(cam.fov * 0.5)
+    for i in 1..SQUAD {
+        let m = g.men[i]
+        if !m.alive { continue }
+        let to = v3(m.pos.x, m.eye().y + 0.42, m.pos.z).sub(cam.pos)
+        let d = to.dot(cam.b.f)
+        if d < 1.0 { continue }
+        let x = w * 0.5 + to.dot(cam.b.r) / d / tan * h * 0.5
+        let y = h * 0.5 - to.dot(cam.b.u) / d / tan * h * 0.5
+        if x < 0.0 || x > w || y < 0.0 || y > h { continue }
+        let near = std.f32.abs(x - w * 0.5) < 90.0 && std.f32.abs(y - h * 0.5) < 130.0 && g.world.clear(cam.pos, m.eye())
+        s.quad(x - 6.0, y - 10.0, 12.0, 9.0, RED, if g.world.clear(cam.pos, m.eye()) { 0.95 } else { 0.35 }, 9.0, 0.0, 0.0)
+        if near && d < 26.0 { s.text(man_name(i), x, y - 24.0, 10.0, PALE, 0.85, .Centre) }
     }
 }
 
@@ -175,13 +263,13 @@ fn Scene.feed(mut s: Scene, g: Game, w: f32) {
         let dead = man_name(f.victim)
         let how = f.cause.text()
         let who = man_name(f.killer)
-        let wide = text_width(dead, size) + text_width(how, size) + text_width(who, size) + 24.0
+        let wide = s.wide(dead, size) + s.wide(how, size) + s.wide(who, size) + 24.0
         let mine = f.killer == 0 || f.victim == 0
         s.quad(x - wide - 10.0, y - 6.0, wide + 18.0, 26.0, if mine { v3(0.30, 0.02, 0.02) } else { INK }, 0.62 * a, 0.0, 0.0, 0.0)
         s.text(dead, x, y, size, team_ink(f.victim / SQUAD), a, .Right)
-        x -= text_width(dead, size) + 12.0
+        x -= s.wide(dead, size) + 12.0
         s.text(how, x, y, size, PALE, a * 0.8, .Right)
-        x -= text_width(how, size) + 12.0
+        x -= s.wide(how, size) + 12.0
         s.text(who, x, y, size, team_ink(f.killer / SQUAD), a, .Right)
         y += 31.0
     }
@@ -213,31 +301,32 @@ fn Scene.sights(mut s: Scene, g: Game, m: Man, w: f32, h: f32) {
     }
 }
 
-fn Scene.vitals(mut s: Scene, g: Game, m: Man, h: f32) {
+fn Scene.vitals(mut s: Scene, g: Game, m: Man, h: f32, pad: u64) {
     let y = h - 160.0
     s.quad(0.0, y + 8.0, 330.0, 124.0, INK, 0.62, 6.0, 1.0, 0.0)
     // The bag hangs from two ports.
     s.quad(53.0, y - 9.0, 7.0, 14.0, PALE, 0.9, 0.0, 0.0, 0.0)
     s.quad(76.0, y - 9.0, 7.0, 14.0, PALE, 0.9, 0.0, 0.0, 0.0)
-    s.quad(26.0, y, 84.0, 124.0, v3(0.78, 0.03, 0.04), 1.0, 2.0, clampf(m.hp / FULL, 0.0, 1.0), 0.0)
+    s.quad(26.0, y, 84.0, 124.0, v3(0.45, 0.01, 0.01), 1.0, 2.0, clampf(m.hp / FULL, 0.0, 1.0), 0.0)
     s.text("${(maxf(m.hp, 1.0) + 0.5).to_u64()}", 126.0, y + 32.0, 40.0, if m.hp < 35.0 { RED } else { PALE }, 1.0, .Left)
     s.text("BLOOD", 128.0, y + 82.0, 11.0, PALE, 0.65, .Left)
     for i in 0..3 {
         let x = 128.0 + i.to_f32() * 23.0
         s.quad(x, y + 98.0, 17.0, 22.0, if i < m.bags { RED } else { PALE }, if i < m.bags { 1.0 } else { 0.18 }, 5.0, 0.0, 0.0)
     }
-    if g.rush_ready { s.text("F: TRANSFUSION", 128.0, y + 10.0, 12.0, RED, 0.65 + 0.35 * sinf(g.time * 7.0), .Left) }
+    if g.rush_ready { s.prompt(.Up, "TRANSFUSION", 126.0, y + 14.0, 0.65 + 0.35 * sinf(g.time * 7.0), pad, .Left) }
     if !g.rush_ready && m.streak % RUSH_AT > 0 { s.text("STREAK ${m.streak}", 128.0, y + 10.0, 12.0, PALE, 0.7, .Left) }
 }
 
-fn Scene.weapon(mut s: Scene, m: Man, w: f32, h: f32) {
+fn Scene.weapon(mut s: Scene, m: Man, w: f32, h: f32, pad: u64) {
     let y = h - 128.0
     s.quad(w - 380.0, y - 6.0, 380.0, 104.0, INK, 0.62, 6.0, -1.0, 0.0)
     let a = arm(m.arm)
     let n = m.ammo[m.arm]
     s.text(arm_name(m.arm), w - 28.0, y + 4.0, 15.0, PALE, 0.9, .Right)
     s.text("/${a.mag}", w - 28.0, y + 44.0, 19.0, PALE, 0.55, .Right)
-    s.text("$n", w - 34.0 - text_width("/${a.mag}", 19.0), y + 28.0, 44.0, if n * 4 <= a.mag { RED } else { PALE }, 1.0, .Right)
+    s.text("$n", w - 34.0 - s.wide("/${a.mag}", 19.0), y + 28.0, 44.0, if n * 4 <= a.mag { RED } else { PALE }, 1.0, .Right)
+    if pad > 0 { s.key(.Y, w - 128.0, y + 87.0, 20.0, 0.95, pad) }
     for i in 0..ARMS {
         let x = w - 28.0 - 24.0 * (ARMS - i).to_f32()
         s.text("${i + 1}", x + 16.0, y + 82.0, 10.0, if i == m.arm { RED } else { PALE }, if i == m.arm { 1.0 } else { 0.4 }, .Right)
@@ -247,7 +336,6 @@ fn Scene.weapon(mut s: Scene, m: Man, w: f32, h: f32) {
 fn Scene.scoreboard(mut s: Scene, g: Game, w: f32, h: f32) {
     let won = g.score[0] >= g.score[1]
     s.quad(0.0, 0.0, w, h, INK, 0.55, 0.0, 0.0, 0.0)
-    s.quad(0.0, 0.0, w, 90.0, v3(0.5, 0.01, 0.02), 0.95, 8.0, 0.0, 0.0)
     let top = maxf(h * 0.5 - 250.0, 96.0)
     s.text(if won { "ARTERIAL VICTORY" } else { "BLED DRY" }, w * 0.5, top, minf(54.0, w / 14.0), if won { RED } else { BLUE }, 1.0, .Centre)
     s.text("${g.score[0]} - ${g.score[1]}", w * 0.5, top + 76.0, 26.0, PALE, 1.0, .Centre)

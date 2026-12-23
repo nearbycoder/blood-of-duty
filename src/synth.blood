@@ -2,15 +2,15 @@
 namespace bloodofduty
 
 pub const RATE: u64 = 44100
-pub const SOUNDS: u64 = 21
+pub const SOUNDS: u64 = 24
 /// The looping bed of heartbeat and drone sits after the one-shot sounds.
-pub const AMBIENCE: u64 = 20
+pub const AMBIENCE: u64 = 23
 
 pub fn Sound.id(s: Sound) -> u64 {
     match s {
         .Knuckle => 0, .Scatter => 1, .Cannon => 2, .Splat => 3, .Burst => 4, .Slap => 5, .Swing => 6,
         .Tick => 7, .Kill => 8, .Pop => 9, .Reload => 10, .Step => 11, .Jump => 12, .Heal => 13,
-        .Hurt => 14, .Siren => 15, .Empty => 16, .Squeak => 17, .Win => 18, .Lose => 19,
+        .Hurt => 14, .Siren => 15, .Empty => 16, .Squeak => 17, .Win => 18, .Lose => 19, .Crack => 20, .Slump => 21, .Gurgle => 22,
     }
 }
 
@@ -126,23 +126,43 @@ pub fn synth(k: u64) -> Vec<f32> {
             let f = [220.0f32, 208.0, 165.0, 98.0][i]
             lay(mut v, Layer { at: i.to_f32() * 0.3, dur: 1.2, hz: f, to: f * 0.94, glide: 2.0, tone: 0.55, tone_fade: 2.6, rise: 0.02 }, 37)
         },
+        20 => {
+            // Bone giving way, then the meat round it.
+            for i in 0..4 { lay(mut v, Layer { at: i.to_f32() * 0.019, dur: 0.05, hz: 1900.0 - 260.0 * i.to_f32(), to: 500.0, glide: 70.0, tone: 0.5, tone_fade: 90.0, hiss: 2.4, hiss_fade: 110.0, cut: 0.85 }, 50 + i) }
+            lay(mut v, Layer { at: 0.05, dur: 0.42, hiss: 2.4, hiss_fade: 9.0, cut: 0.2, wet: 0.95, wet_hz: 37.0 }, 55)
+        }
+        21 => {
+            lay(mut v, Layer { dur: 0.34, hz: 92.0, to: 36.0, glide: 14.0, tone: 1.5, tone_fade: 13.0, hiss: 1.5, hiss_fade: 20.0, cut: 0.09 }, 56)
+            lay(mut v, Layer { at: 0.05, dur: 0.5, hiss: 1.7, hiss_fade: 9.0, cut: 0.17, wet: 0.95, wet_hz: 19.0 }, 57)
+        }
+        22 => for i in 0..7 {
+            // Breath through a flooded throat.
+            let k = i.to_f32()
+            lay(mut v, Layer { at: k * 0.13 + 0.02 * sinf(k * 5.0), dur: 0.17, hz: 210.0 - 14.0 * k, to: 105.0, glide: 16.0, tone: 0.55, tone_fade: 14.0, hiss: 1.5, hiss_fade: 11.0, cut: 0.13, wet: 0.95, wet_hz: 33.0 + 4.0 * k, rise: 0.02 }, 60 + i)
+        },
         _ => ambience(mut v),
     }
     level(mut v, if k == AMBIENCE { 0.55 } else { 0.92 })
     v
 }
 
-/// Eight seconds that loop: a low chord that breathes, and a heart beating under it.
+/// Eight seconds that loop: rain, a low chord that breathes, and a heart beating under it.
 fn ambience(mut v: Vec<f32>) {
     let n = RATE * 8
     let rate = RATE.to_f32()
+    let r = Rng.new(77)
+    let soft: f32 = 0.0
+    let patter: f32 = 0.0
     for i in 0..n {
         let t = i.to_f32() / rate
+        soft += (r.range(-1.0, 1.0) - soft) * 0.20
+        if r.unit() < 0.0011 { patter = r.range(-1.0, 1.0) }
+        patter = patter * 0.982
         // Whole cycles in eight seconds, so the loop has no seam.
         let breath = 0.6 + 0.4 * sinf(t * TAU / 8.0)
         let a = sinf(t * TAU * 41.0) * 0.5 + sinf(t * TAU * 61.5) * 0.28 + sinf(t * TAU * 82.125) * 0.16 * breath
         let b = sinf(t * TAU * 123.25) * 0.05 * (1.0 - breath) + sinf(t * TAU * 164.0) * 0.03 * breath
-        v.push((a + b) * 0.35 * breath)
+        v.push((a + b) * 0.30 * breath + soft * 0.40 + patter * 0.10)
     }
     for beat in 0..8 {
         let at = beat.to_f32()

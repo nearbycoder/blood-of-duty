@@ -9,7 +9,7 @@ test "a session runs menu, match and frames with sane output" {
     input[IN_DT] = 0.016
     input[IN_PICK] = 3.0
     s.frame(input)
-    assert s.uniforms.len() == 60 && s.scene.hud.len() == 0
+    assert s.uniforms.len() == 64 && s.scene.hud.len() == 0
     s.start()
     input[IN_FIRE] = 1.0
     input[IN_AHEAD] = 1.0

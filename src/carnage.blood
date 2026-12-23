@@ -1,0 +1,285 @@
+/// What is left of people: bodies that topple, limbs that tumble, stumps that pump, and mist.
+namespace bloodofduty
+
+/// Which parts a carcass still has, as bits.
+pub const HEAD: u64 = 1
+pub const ARM_L: u64 = 2
+pub const ARM_R: u64 = 4
+pub const LEG_L: u64 = 8
+pub const LEG_R: u64 = 16
+pub const CHEST: u64 = 32
+pub const HIPS: u64 = 64
+/// Insides on the outside.
+pub const GUTS: u64 = 128
+/// The helmet has come off; the skull has come open.
+pub const BARE: u64 = 256
+pub const SPLIT: u64 = 512
+/// Nothing on, skin included.
+pub const FLAYED: u64 = 1024
+pub const LIMBS: u64 = 30
+pub const WHOLE: u64 = 127
+const MAX_PIECES: u64 = 34
+const MAX_PUFFS: u64 = 170
+
+/// A piece of somebody. `b.u` runs along it: from hips to head, or from hand to shoulder.
+@derive(Copy)
+pub struct Piece {
+    pub pos: V3
+    pub vel: V3
+    pub b: Basis
+    /// Which way it turns, scaled by how fast in radians a second.
+    pub spin: V3
+    pub parts: u64
+    pub team: u64
+    pub seed: f32
+    pub life: f32
+    pub age: f32 = 0.0
+    /// Seconds of bleeding left.
+    pub squirt: f32 = 3.0
+    pub drip: f32 = 0.0
+    /// Bodies that were standing fall from the feet: how far over they are, and which way.
+    pub over: f32 = -1.0
+    pub way: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub floor: f32 = 0.0
+    pub still: bool = false
+    wet: bool = true
+}
+
+@derive(Copy, Eq)
+pub enum Air { Mist, Smoke, Fire }
+
+@derive(Copy)
+pub struct Puff { pub pos: V3, pub vel: V3, pub size: f32, pub grow: f32, pub age: f32, pub life: f32, pub air: Air, pub team: u64, pub seed: f32 }
+
+pub fn has(parts: u64, bit: u64) -> bool { parts & bit != 0 }
+
+/// Turns `v` about the unit axis `k` by `a` radians.
+pub fn V3.turn(v: V3, k: V3, a: f32) -> V3 {
+    let (c, s) = (cosf(a), sinf(a))
+    v.scale(c).add(k.cross(v).scale(s)).mad(k, k.dot(v) * (1.0 - c))
+}
+
+pub fn Basis.turn(b: Basis, k: V3, a: f32) -> Basis { Basis { r: b.r.turn(k, a), u: b.u.turn(k, a), f: b.f.turn(k, a) } }
+
+/// Where a piece bleeds from, in its own frame.
+fn Piece.stump(p: Piece) -> V3 {
+    let whole = has(p.parts, CHEST) || has(p.parts, HIPS)
+    if !whole { return if p.parts & (LEG_L | LEG_R) != 0 { v3(0.0, 0.43, 0.0) } else if p.parts & (ARM_L | ARM_R) != 0 { v3(0.0, 0.29, 0.0) } else { v3(0.0, -0.15, 0.0) } }
+    if !has(p.parts, CHEST) { return v3(0.0, 0.12, 0.0) }
+    if !has(p.parts, HEAD) { return v3(0.0, 0.60, 0.03) }
+    if !has(p.parts, ARM_L) { return v3(-0.24, 0.42, 0.0) }
+    if !has(p.parts, ARM_R) { return v3(0.24, 0.42, 0.0) }
+    if !has(p.parts, LEG_L) { return v3(-0.10, -0.12, 0.0) }
+    if !has(p.parts, LEG_R) { return v3(0.10, -0.12, 0.0) }
+    v3(0.0, 0.30, 0.12)
+}
+
+fn Piece.reach(p: Piece) -> f32 { if has(p.parts, CHEST) || has(p.parts, HIPS) { 0.13 } else if has(p.parts, HEAD) { 0.10 } else { 0.06 } }
+
+fn Game.lay_piece(mut g: Game, p: Piece) {
+    if g.pieces.len() >= MAX_PIECES { let _ = g.pieces.remove(0) ?? p }
+    g.pieces.push(p)
+}
+
+/// Throws one severed part from `at`.
+fn Game.fling(mut g: Game, at: V3, b: Basis, vel: V3, parts: u64, team: u64) {
+    let spin = g.rng.dir().scale(g.rng.range(4.0, 13.0))
+    g.lay_piece(Piece { pos: at, vel, b: b.turn(g.rng.dir(), g.rng.range(0.0, 0.8)), spin, parts, team, seed: g.rng.unit() * 50.0, life: g.rng.range(17.0, 24.0), squirt: g.rng.range(2.6, 5.5) })
+}
+
+/// Pulls the limbs in `off` from a body at `hip` and throws them, returning what stays on.
+fn Game.shear(mut g: Game, hip: V3, b: Basis, parts: u64, off: u64, push: V3, team: u64) -> u64 {
+    for q in [(HEAD, v3(0.0, 0.72, 0.05)), (ARM_L, v3(-0.26, 0.20, 0.05)), (ARM_R, v3(0.26, 0.20, 0.05)), (LEG_L, v3(-0.10, -0.46, 0.0)), (LEG_R, v3(0.10, -0.46, 0.0))] {
+        if !has(parts, q.0) || !has(off, q.0) { continue }
+        let at = b.at(hip, q.1.x, q.1.y, q.1.z)
+        let out = b.at(v3(0.0, 0.0, 0.0), q.1.x * 7.0, 1.0, q.1.z).add(g.rng.dir().scale(2.0)).add(push.scale(g.rng.range(0.6, 1.2))).add(v3(0.0, g.rng.range(1.5, 4.5), 0.0))
+        let extra = if q.0 != HEAD { 0 } else if g.rng.unit() < 0.35 { BARE | SPLIT } else if g.rng.unit() < 0.5 { BARE } else { 0 }
+        g.fling(at, b, out, q.0 | extra, team)
+        g.spill(at, out.scale(0.5), 16, team)
+        g.mist(at, out.scale(0.3), 2, 0.30, team)
+    }
+    parts & ~off
+}
+
+/// Reduces a body to its parts.
+fn Game.shatter(mut g: Game, hip: V3, b: Basis, parts: u64, push: V3, team: u64) {
+    let left = g.shear(hip, b, parts, HEAD | LIMBS, push, team)
+    if has(left, CHEST) && has(left, HIPS) && g.rng.unit() < 0.6 {
+        g.fling(b.at(hip, 0.0, 0.34, 0.0), b, push.scale(0.7).add(v3(0.0, 4.0, 0.0)), CHEST | GUTS, team)
+        g.fling(hip, b, push.scale(0.4).add(v3(0.0, 2.5, 0.0)), HIPS | GUTS, team)
+    } else if left & (CHEST | HIPS) != 0 { g.fling(b.at(hip, 0.0, 0.2, 0.0), b, push.scale(0.6).add(v3(0.0, 3.0, 0.0)), left | GUTS, team) }
+    for part in [Part.Gut, .Gut, .Gut, .Heart, .Eye, .Eye, .Bone, .Bone, .Shard, .Shard, .Hand] {
+        let size: f32 = match part { .Gut => g.rng.range(0.16, 0.30), .Heart => 0.075, .Eye => 0.018, .Bone => g.rng.range(0.07, 0.14), .Shard => g.rng.range(0.03, 0.06), .Hand => 0.085, .Chunk => 0.06 }
+        g.toss_gib(b.at(hip, 0.0, 0.25, 0.0).mad(g.rng.dir(), 0.2), g.rng.dir().scale(g.rng.range(1.5, 5.0)).add(push.scale(0.6)).add(v3(0.0, 3.5, 0.0)), part, size, team)
+    }
+}
+
+/// Ends soldier `o`. How they come apart depends on what did it.
+fn Game.carve(mut g: Game, o: Man, cause: Cause, dir: V3) {
+    let b = Basis.look(o.yaw, 0.0)
+    let hip = v3(o.pos.x, o.pos.y + mix(0.92, 0.55, o.crouch), o.pos.z)
+    let team = o.team
+    let parts = WHOLE & ~o.lost
+    let flat = v3(dir.x, 0.0, dir.z).norm()
+    let blown = match cause { .Burst | .Rain => true, .Arm { i } => i == 2, .Slap => false }
+    if blown {
+        g.shatter(hip, b, parts, dir.scale(5.0), team)
+        return
+    }
+    let kick: f32 = 2.5
+    if cause == .Slap {
+        // Off it comes.
+        parts = g.shear(hip, b, parts, HEAD, dir.scale(7.0), team)
+        kick = 4.0
+    } else if o.scalped {
+        // Nothing above the neck survives a clean hit.
+        parts = parts & ~HEAD
+        let at = b.at(hip, 0.0, 0.74, 0.05)
+        for part in [Part.Shard, .Shard, .Shard, .Shard, .Shard, .Eye, .Eye, .Chunk, .Chunk, .Chunk, .Chunk] {
+            let size: f32 = match part { .Eye => 0.018, .Shard => g.rng.range(0.03, 0.065), _ => g.rng.range(0.025, 0.05) }
+            g.toss_gib(at, g.rng.dir().scale(g.rng.range(1.0, 4.0)).add(dir.scale(g.rng.range(1.0, 5.0))).add(v3(0.0, 2.5, 0.0)), part, size, team)
+        }
+        g.spill(at, dir.scale(5.0).add(v3(0.0, 1.5, 0.0)), 46, team)
+        g.mist(at, dir.scale(2.0), 6, 0.42, team)
+        g.say(.Crack, at, 1.0)
+    }
+    let limb = [ARM_L, ARM_R, LEG_L, LEG_R][g.rng.below(4)]
+    let wide = match cause { .Arm { i } => i == 1, _ => false }
+    if wide && g.rng.unit() < 0.55 {
+        // The scattergun cuts people in two.
+        let top = parts & (HEAD | CHEST | ARM_L | ARM_R)
+        g.fling(b.at(hip, 0.0, 0.32, 0.0), b, dir.scale(4.5).add(v3(0.0, 3.2, 0.0)), top | GUTS, team)
+        g.spill(b.at(hip, 0.0, 0.15, 0.0), dir.scale(3.0).add(v3(0.0, 3.0, 0.0)), 60, team)
+        parts = parts & (HIPS | LEG_L | LEG_R)
+        g.say(.Crack, hip, 1.0)
+    } else if g.rng.unit() < (if wide { 1.0 } else { 0.72 }) {
+        parts = g.shear(hip, b, parts, limb | (if wide { ARM_L } else { 0 }), dir.scale(3.5), team)
+        g.say(.Crack, hip, 0.8)
+    }
+    g.lay_piece(Piece {
+        pos: hip, vel: flat.scale(kick).add(v3(o.vel.x * 0.5, 0.0, o.vel.z * 0.5)), b, spin: v3(0.0, 0.0, 0.0), parts, team,
+        seed: g.rng.unit() * 50.0, life: g.rng.range(19.0, 26.0), squirt: g.rng.range(4.0, 8.0), over: 0.06, way: flat, floor: o.pos.y,
+    })
+}
+
+/// A cloud of blood in the air.
+pub fn Game.mist(mut g: Game, pos: V3, push: V3, n: u64, size: f32, team: u64) {
+    for _i in 0..n { g.puff(pos.mad(g.rng.dir(), size * 0.35), push.add(g.rng.dir().scale(0.7)), size * g.rng.range(0.6, 1.1), size * 1.5, g.rng.range(0.45, 1.0), .Mist, team) }
+}
+
+fn Game.puff(mut g: Game, pos: V3, vel: V3, size: f32, grow: f32, life: f32, air: Air, team: u64) {
+    if g.puffs.len() < MAX_PUFFS { g.puffs.push(Puff { pos, vel, size, grow, age: 0.0, life, air, team, seed: g.rng.unit() }) }
+}
+
+/// Bleeds from `at` along `out` in time with a heart that has not noticed yet.
+fn Game.pump(mut g: Game, at: V3, out: V3, age: f32, team: u64) {
+    let beat = maxf(sinf(age * 10.0), 0.0)
+    if beat < 0.15 || g.drops.len() + 4 > MAX_DROPS { return }
+    for _i in 0..3 { g.drops.push(Drop { pos: at.mad(out, g.rng.range(0.0, 0.10)), vel: out.scale(1.2 + 2.9 * beat).add(g.rng.dir().scale(0.35)), r: g.rng.range(0.004, 0.014), life: 1.6, team }) }
+}
+
+fn Game.step_carnage(mut g: Game, dt: f32) {
+    for k in 0..g.pieces.len() {
+        let p = g.pieces[k]
+        p.life -= dt
+        p.age += dt
+        if p.squirt > 0.0 {
+            p.squirt -= dt
+            p.drip -= dt
+            if p.drip <= 0.0 {
+                p.drip = 0.028
+                let s = p.stump()
+                let at = p.b.at(p.pos, s.x, s.y, s.z)
+                g.pump(at, at.sub(p.pos).norm().lerp(v3(0.0, 1.0, 0.0), 0.25), p.age, p.team)
+            }
+        }
+        if !p.still { g.settle(mut p, dt) }
+        g.pieces[k] = p
+    }
+    g.pieces.retain { p => p.life > 0.0 && p.pos.y > -20.0 }
+
+    for m in 0..MEN {
+        // A living soldier short of an arm.
+        let o = g.men[m]
+        if o.alive && o.spurt > 0.0 {
+            g.men[m].spurt = o.spurt - dt
+            let b = Basis.look(o.yaw, 0.0)
+            if g.rng.unit() < dt * 40.0 { g.pump(b.at(o.chest(), -0.24, 0.10, 0.0), b.r.scale(-1.0).add(v3(0.0, 0.3, 0.0)), g.time, o.team) }
+        }
+    }
+    for k in 0..g.puffs.len() {
+        let p = g.puffs[k]
+        p.age += dt
+        p.pos = p.pos.mad(p.vel, dt)
+        p.vel = p.vel.scale(1.0 - minf(3.2 * dt, 1.0)).add(v3(0.0, (match p.air { .Mist => -0.5, .Smoke => 0.35, .Fire => 0.0 }) * dt, 0.0))
+        g.puffs[k] = p
+    }
+    g.puffs.retain { p => p.age < p.life }
+}
+
+/// Moves one loose piece until it comes to rest.
+fn Game.settle(mut g: Game, mut p: Piece, dt: f32) {
+    let up = v3(0.0, 1.0, 0.0)
+    if p.over >= 0.0 {
+        // Knees go first, then everything follows.
+        let was = p.over
+        p.over = minf(p.over + (0.5 + 5.2 * sinf(p.over)) * dt, PI * 0.5)
+        let k = up.cross(p.way).norm()
+        p.b = p.b.turn(k, p.over - was)
+        p.vel = p.vel.scale(1.0 - minf(3.0 * dt, 1.0))
+        let by = p.vel.scale(dt).mad(p.way, 0.6 * (sinf(p.over) - sinf(was)))
+        if !g.world.ray(p.pos, by.add(by.norm().scale(0.25)), 1.0).hit { p.pos = p.pos.add(by) }
+        let h = g.world.ray(p.pos, v3(0.0, -1.0, 0.0), 6.0)
+        if h.hit { p.floor += (p.pos.y - h.t - p.floor) * ease(12.0, dt) }
+        p.pos.y = p.floor + 0.12 + 0.80 * maxf(cosf(p.over), 0.0) * (1.0 - 0.35 * sinf(p.over))
+        if p.over >= PI * 0.5 {
+            p.still = true
+            g.say(.Slump, p.pos, 0.9)
+            let s = p.stump()
+            let at = p.b.at(p.pos, s.x, s.y, s.z)
+            g.pool(at, g.rng.range(2.3, 3.6), p.team)
+            g.pool(p.b.at(p.pos, 0.0, 0.25, 0.0), g.rng.range(1.6, 2.6), p.team)
+            g.spill(at, v3(0.0, 1.0, 0.0), 14, p.team)
+        }
+        return
+    }
+    let reach = p.reach()
+    p.vel.y -= 15.0 * dt
+    let rate = p.spin.len()
+    if rate > 0.01 { p.b = p.b.turn(p.spin.scale(1.0 / rate), rate * dt) }
+    let by = p.vel.scale(dt)
+    let h = g.world.ray(p.pos, by, 1.0)
+    let down = g.world.ray(p.pos, v3(0.0, -1.0, 0.0), reach)
+    let n = if h.hit { h.n } else { down.n }
+    if !h.hit && !(down.hit && p.vel.y < 0.0) {
+        p.pos = p.pos.add(by)
+        return
+    }
+    if h.hit { p.pos = p.pos.mad(by, h.t).mad(n, reach) } else { p.pos.y += reach - down.t }
+    let hit = -p.vel.dot(n)
+    if hit > 1.6 {
+        g.stain(p.pos.mad(n, -reach + 0.01), n, g.rng.range(0.5, 1.1), p.team)
+        g.spill(p.pos, n.scale(1.2), 5, p.team)
+        g.say(if hit > 5.0 { .Slump } else { .Splat }, p.pos, clampf(hit * 0.09, 0.15, 0.8))
+    }
+    p.vel = p.vel.mad(n, 1.28 * hit).scale(0.68)
+    p.spin = p.spin.scale(0.55)
+    if n.y < 0.5 { return }
+    p.floor = p.pos.y - reach
+    // Lie down flat.
+    let tilt = p.b.u.y
+    let flat = has(p.parts, HEAD) && !has(p.parts, CHEST) || std.f32.abs(tilt) < 0.05
+    if !flat { p.b = p.b.turn(p.b.u.cross(up).norm(), -std.f32.asin(clampf(tilt, -1.0, 1.0)) * minf(14.0 * dt, 1.0)) }
+    if p.vel.len() < 0.5 && flat {
+        p.still = true
+        let big = if p.reach() > 0.11 { 1.9 } else { 0.9 }
+        let s = p.stump()
+        g.pool(p.b.at(p.pos, s.x, s.y, s.z), big * g.rng.range(0.8, 1.2), p.team)
+    }
+}
+
+/// Starts a pool that spreads on the floor under `at`.
+fn Game.pool(mut g: Game, at: V3, size: f32, team: u64) {
+    let h = g.world.ray(v3(at.x, at.y + 0.3, at.z), v3(0.0, -1.0, 0.0), 6.0)
+    if h.hit { g.mark(Decal { pos: v3(at.x, at.y + 0.3 - h.t, at.z), n: h.n, size, seed: g.rng.unit() * 100.0, team, born: g.time, pool: 1.0 }) }
+}

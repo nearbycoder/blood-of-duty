@@ -11,9 +11,9 @@ pub const LOW: f32 = 1.25
 const GRAVITY: f32 = 20.0
 pub const SCORE_TO_WIN: u64 = 60
 pub const MATCH_SECONDS: f32 = 480.0
-const MAX_DROPS: u64 = 900
-const MAX_GIBS: u64 = 160
-pub const MAX_DECALS: u64 = 700
+const MAX_DROPS: u64 = 1700
+const MAX_GIBS: u64 = 200
+pub const MAX_DECALS: u64 = 1300
 pub const RUSH_AT: u64 = 5
 
 @derive(Copy)
@@ -49,6 +49,10 @@ pub struct Man {
     pub deaths: u64 = 0
     pub streak: u64 = 0
     pub trigger: bool = false
+    /// Limbs already shot off, how long the stump still pumps, and whether the last hit was the head.
+    pub lost: u64 = 0
+    pub spurt: f32 = 0.0
+    pub scalped: bool = false
     // Bot memory.
     foe: u64 = MEN
     seen: f32 = 0.0
@@ -81,7 +85,7 @@ pub struct Intent {
 pub struct Shot { pub pos: V3, pub vel: V3, pub ammo: Ammo, pub owner: u64, pub team: u64, pub life: f32, pub bounces: u64, pub spin: f32, pub cause: Cause }
 
 @derive(Copy, Eq)
-pub enum Part { Bone, Eye, Chunk, Hand, Heart }
+pub enum Part { Bone, Eye, Chunk, Hand, Heart, Gut, Shard }
 
 @derive(Copy)
 pub struct Gib { pub pos: V3, pub vel: V3, pub part: Part, pub size: f32, pub life: f32, pub spin: f32, pub axis: V3, pub team: u64, pub wet: bool, pub still: bool }
@@ -90,7 +94,7 @@ pub struct Gib { pub pos: V3, pub vel: V3, pub part: Part, pub size: f32, pub li
 pub struct Drop { pub pos: V3, pub vel: V3, pub r: f32, pub life: f32, pub team: u64 }
 
 @derive(Copy)
-pub struct Decal { pub pos: V3, pub n: V3, pub size: f32, pub seed: f32, pub team: u64, pub born: f32 }
+pub struct Decal { pub pos: V3, pub n: V3, pub size: f32, pub seed: f32, pub team: u64, pub born: f32, pub pool: f32 }
 
 @derive(Copy)
 pub struct Pickup { pub pos: V3, pub wait: f32, pub fixed: bool, pub life: f32 }
@@ -102,7 +106,7 @@ pub struct Blast { pub pos: V3, pub age: f32, pub size: f32, pub team: u64 }
 pub struct Obit { pub killer: u64, pub victim: u64, pub cause: Cause, pub age: f32 }
 
 @derive(Copy, Eq)
-pub enum Sound { Knuckle, Scatter, Cannon, Splat, Burst, Slap, Swing, Tick, Kill, Pop, Reload, Step, Jump, Heal, Hurt, Siren, Empty, Squeak, Win, Lose }
+pub enum Sound { Knuckle, Scatter, Cannon, Splat, Burst, Slap, Swing, Tick, Kill, Pop, Reload, Step, Jump, Heal, Hurt, Siren, Empty, Squeak, Win, Lose, Crack, Slump, Gurgle }
 
 /// A sound to play, at a place in the world (or in the player's head when `near`).
 @derive(Copy)
@@ -117,6 +121,10 @@ pub struct Game {
     routes: Vec<Vec<V3>>
     pub shots: Vec<Shot>
     pub gibs: Vec<Gib>
+    pub pieces: Vec<Piece>
+    pub puffs: Vec<Puff>
+    /// Corpses waiting to be blown apart.
+    gone: Vec<Piece>
     pub drops: Vec<Drop>
     pub decals: Vec<Decal>
     next_decal: u64
@@ -135,6 +143,16 @@ pub struct Game {
     pub rush_ready: bool
     pub banner: f32
     pub shake: f32
+    /// Blood on your visor, which splash it is, and how hard a controller should shake.
+    pub splash: f32
+    pub splash_no: f32
+    pub thump: f32
+    /// How hard it is raining blood, and how much of it the ground has soaked up.
+    pub storm: f32
+    pub soak: f32
+    /// Seconds until the weather turns, or until it turns back.
+    weather: f32
+    pub pouring: bool
     /// Falling bags still to come: count, where, and whose.
     rain: u64
     rain_wait: f32
@@ -149,6 +167,9 @@ pub fn Game.new(seed: u64) -> Game {
         routes: [],
         shots: [],
         gibs: [],
+        pieces: [],
+        puffs: [],
+        gone: [],
         drops: [],
         decals: [],
         next_decal: 0,
@@ -166,6 +187,13 @@ pub fn Game.new(seed: u64) -> Game {
         rush_ready: false,
         banner: 0.0,
         shake: 0.0,
+        splash: 0.0,
+        splash_no: 0.0,
+        thump: 0.0,
+        storm: 0.0,
+        soak: 0.0,
+        weather: 28.0,
+        pouring: false,
         rain: 0,
         rain_wait: 0.0,
         rain_at: v3(0.0, 0.0, 0.0),
@@ -181,6 +209,8 @@ pub fn Game.reset(mut g: Game) {
     g.routes.clear()
     g.shots.clear()
     g.gibs.clear()
+    g.pieces.clear()
+    g.puffs.clear()
     g.drops.clear()
     g.decals.clear()
     g.next_decal = 0
@@ -189,6 +219,10 @@ pub fn Game.reset(mut g: Game) {
     g.pickups.clear()
     g.score = [0, 0]
     g.left = MATCH_SECONDS
+    g.weather = 28.0
+    g.pouring = false
+    g.storm = 0.0
+    g.soak = 0.0
     g.rush_ready = false
     g.banner = 0.0
     g.marker = 0.0
@@ -198,6 +232,13 @@ pub fn Game.reset(mut g: Game) {
         g.men.push(Man { pos: v3(0.0, 0.0, 0.0), vel: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0, team })
         g.routes.push([])
         g.spawn(i)
+    }
+    // The ward was a mess before you got here.
+    for _i in 0..150 {
+        let from = v3(g.rng.range(-HALF_X + 0.5, HALF_X - 0.5), 1.4, g.rng.range(-HALF_Z + 0.5, HALF_Z - 0.5))
+        let to = if g.rng.unit() < 0.6 { v3(0.0, -1.0, 0.0) } else { g.rng.dir() }
+        let h = g.world.ray(from, to, 8.0)
+        if h.hit && h.t > 0.05 { g.mark(Decal { pos: from.mad(to, h.t), n: h.n, size: g.rng.range(0.7, 2.6), seed: g.rng.unit() * 100.0, team: 0, born: g.time - 60.0, pool: 0.0 }) }
     }
     for p in [v3(0.0, 0.0, -9.0), v3(0.0, 0.0, 9.0), v3(-20.0, 0.0, -9.5), v3(20.0, 0.0, 9.5), v3(-20.0, 3.6, -12.0), v3(20.0, 3.6, 12.0), v3(-30.0, 0.0, -20.0), v3(30.0, 0.0, 20.0)] {
         g.pickups.push(Pickup { pos: p, wait: 0.0, fixed: true, life: 1.0 })
@@ -259,6 +300,8 @@ pub fn Game.step(mut g: Game, you: Intent, dt: f32) {
     g.marker = tick(g.marker, dt)
     g.banner = tick(g.banner, dt)
     g.shake = tick(g.shake, dt * 1.6)
+    g.splash = tick(g.splash, dt * 0.22)
+    g.thump = tick(g.thump, dt * 3.5)
     if g.phase == .Play {
         g.left = tick(g.left, dt)
         if g.left <= 0.0 || g.score[0] >= SCORE_TO_WIN || g.score[1] >= SCORE_TO_WIN {
@@ -277,12 +320,40 @@ pub fn Game.step(mut g: Game, you: Intent, dt: f32) {
     }
     g.step_shots(dt)
     g.step_gore(dt)
+    g.step_carnage(dt)
     g.step_pickups(dt)
     g.step_rain(dt)
+    g.step_weather(dt)
     for f in mut g.feed { f.age += dt }
     g.feed.retain { f => f.age < 6.0 }
     for b in mut g.blasts { b.age += dt }
     g.blasts.retain { b => b.age < 0.5 }
+}
+
+/// Every so often the rain turns to blood.
+fn Game.step_weather(mut g: Game, dt: f32) {
+    g.weather -= dt
+    if g.weather <= 0.0 {
+        g.pouring = !g.pouring
+        g.weather = if g.pouring { g.rng.range(20.0, 28.0) } else { g.rng.range(36.0, 60.0) }
+        if g.pouring && g.phase == .Play { g.say_near(.Gurgle, 1.0) }
+    }
+    g.storm = if g.pouring { minf(g.storm + dt * 0.30, 1.0) } else { maxf(g.storm - dt * 0.22, 0.0) }
+    g.soak = if g.pouring { minf(g.soak + dt * 0.075 * g.storm, 1.0) } else { maxf(g.soak - dt * 0.018, 0.0) }
+    if g.storm < 0.05 { return }
+    // The streaks are the shader's; these are the fat drops that land and stay.
+    let near = g.men[0].pos
+    let n = (g.storm * 150.0 * dt + g.rng.unit()).to_u64()
+    for _i in 0..n {
+        if g.drops.len() + 300 > MAX_DROPS { return }
+        let at = v3(near.x + g.rng.range(-15.0, 15.0), 9.0, near.z + g.rng.range(-15.0, 15.0))
+        g.drops.push(Drop { pos: at, vel: v3(0.5, -13.0, 0.2), r: g.rng.range(0.006, 0.019), life: 1.4, team: 0 })
+    }
+    // Nobody keeps a clean visor in the open.
+    if g.phase == .Play && g.men[0].alive && g.rng.unit() < dt * 0.55 && !g.world.ray(g.men[0].eye(), v3(0.0, 1.0, 0.0), 12.0).hit {
+        if g.splash < 0.1 { g.splash_no += 1.0 }
+        g.splash = maxf(g.splash, 0.42)
+    }
 }
 
 /// Moves soldier `i` and works their weapon according to `want`.
@@ -402,7 +473,10 @@ fn Game.act(mut g: Game, i: u64, want: Intent, dt: f32) {
             })
         }
         m.kick += a.kick
+        let muzzle = v.at(m.eye(), 0.16, -0.10, 0.85)
+        if g.rng.unit() < 0.6 || m.arm > 0 { g.puff(muzzle, v.f.scale(2.5).add(v3(0.0, 0.3, 0.0)), 0.09, 0.5, 0.7, .Smoke, m.team) }
         if i == 0 {
+            g.thump = maxf(g.thump, [0.28f32, 0.75, 0.95][m.arm])
             m.pitch = minf(m.pitch + a.kick * 0.45 * (1.0 - 0.4 * m.aim), 1.5)
             m.yaw += a.kick * 0.25 * g.rng.range(-1.0, 1.0)
         }
@@ -439,6 +513,8 @@ fn Game.land_slap(mut g: Game, i: u64) {
             g.men[j].vel = o.vel.add(v3(v.f.x * 9.0, 3.5, v.f.z * 9.0))
             g.men[j].grounded = false
             g.spill(o.chest(), v.f.scale(5.0), 22, m.team)
+            g.mist(o.eye(), v.f.scale(2.0), 5, 0.45, m.team)
+            if i == 0 { g.thump = 1.0 }
             g.wound(j, 75.0, i, .Slap, v.f)
         }
     }
@@ -454,9 +530,21 @@ pub fn Game.wound(mut g: Game, j: u64, damage: f32, by: u64, cause: Cause, dir: 
     o.hurt = 1.0
     o.since_hit = 0.0
     if by < MEN && by != j { o.foe = by }
-    g.men[j] = o
-    if j == 0 { g.say_near(.Hurt, 0.7) }
     let dead = o.hp <= 0.0
+    if !dead && j != 0 && o.lost == 0 && o.hp < 55.0 && damage > 12.0 && g.rng.unit() < 0.34 {
+        // Sometimes an arm goes before the rest of them does.
+        let b = Basis.look(o.yaw, 0.0)
+        o.lost = ARM_L
+        o.spurt = 6.0
+        g.fling(b.at(o.chest(), -0.26, -0.05, 0.05), b, dir.scale(3.0).mad(b.r, -2.0).add(v3(0.0, 3.5, 0.0)), ARM_L, o.team)
+        g.spill(b.at(o.chest(), -0.24, 0.08, 0.0), b.r.scale(-3.0), 30, o.team)
+        g.say(.Crack, o.chest(), 0.9)
+    }
+    g.men[j] = o
+    if j == 0 {
+        g.say_near(.Hurt, 0.7)
+        g.thump = maxf(g.thump, 0.7)
+    }
     if by == 0 && j != 0 {
         g.marker = if dead { 0.4 } else { 0.18 }
         g.marker_kill = dead
@@ -487,26 +575,31 @@ fn Game.burst(mut g: Game, j: u64, by: u64, cause: Cause, dir: V3) {
     g.feed.push(Obit { killer: by, victim: j, cause, age: 0.0 })
     if g.feed.len() > 5 { let _ = g.feed.remove(0) ?? Obit { killer: 0, victim: 0, cause, age: 0.0 } }
     g.say(.Pop, c, 1.0)
-    g.spill(c, dir.scale(4.0).add(v3(0.0, 2.5, 0.0)), 75, o.team)
-    let kinds: [Part; 13] = [.Bone, .Bone, .Bone, .Eye, .Eye, .Chunk, .Chunk, .Chunk, .Chunk, .Hand, .Hand, .Heart, .Bone]
-    for part in kinds {
+    if g.rng.unit() < 0.5 { g.say(.Gurgle, c, 0.8) }
+    g.bespatter(c, 5.0)
+    g.spill(c, dir.scale(4.0).add(v3(0.0, 2.2, 0.0)), 150, o.team)
+    g.mist(c, dir.scale(2.2), 13, 0.70, o.team)
+    g.carve(o, cause, dir)
+    for part in [Part.Chunk, .Chunk, .Chunk, .Chunk, .Chunk, .Chunk, .Bone, .Shard] {
         let push = g.rng.dir().scale(g.rng.range(1.5, 6.0)).add(dir.scale(g.rng.range(1.0, 6.0)))
         let size: f32 = match part {
-            .Bone => g.rng.range(0.13, 0.22),
-            .Eye => 0.075,
-            .Chunk => g.rng.range(0.08, 0.17),
-            .Hand => 0.11,
-            .Heart => 0.14,
+            .Bone => g.rng.range(0.05, 0.11),
+            .Shard => g.rng.range(0.02, 0.05),
+            _ => g.rng.range(0.025, 0.075),
         }
         g.toss_gib(c.add(g.rng.dir().scale(0.35)), push.add(v3(0.0, 4.0, 0.0)), part, size, o.team)
     }
-    g.splat_down(o.pos, 2.4, o.team)
+    g.splat_down(o.pos, 2.9, o.team)
+    for _i in 0..4 { g.splat_down(o.pos.add(v3(g.rng.range(-1.7, 1.7), 0.0, g.rng.range(-1.7, 1.7))).mad(dir, 0.8), g.rng.range(0.6, 1.5), o.team) }
+    // And the wall behind them.
+    let far = g.world.ray(c, dir, 6.0)
+    if far.hit { for _i in 0..3 { g.stain(c.mad(dir, far.t).add(far.n.cross(g.rng.dir()).scale(0.5)), far.n, g.rng.range(0.7, 1.7), o.team) } }
     if g.rng.unit() < 0.4 { g.pickups.push(Pickup { pos: o.pos, wait: 0.0, fixed: false, life: 18.0 }) }
 }
 
 fn Game.toss_gib(mut g: Game, pos: V3, vel: V3, part: Part, size: f32, team: u64) {
     if g.gibs.len() >= MAX_GIBS { let _ = g.gibs.swap_remove(0) ?? return }
-    g.gibs.push(Gib { pos, vel, part, size, life: g.rng.range(9.0, 14.0), spin: g.rng.range(0.0, TAU), axis: g.rng.dir(), team, wet: true, still: false })
+    g.gibs.push(Gib { pos, vel, part, size, life: g.rng.range(12.0, 19.0), spin: g.rng.range(0.0, TAU), axis: g.rng.dir(), team, wet: true, still: false })
 }
 
 /// Sprays `n` droplets from `pos`, carried along by `push`.
@@ -515,13 +608,31 @@ pub fn Game.spill(mut g: Game, pos: V3, push: V3, n: u64, team: u64) {
         if g.drops.len() >= MAX_DROPS { return }
         let v = g.rng.dir().scale(g.rng.range(0.5, 5.5)).add(push.scale(g.rng.range(0.3, 1.2)))
         let u = g.rng.unit()
-        g.drops.push(Drop { pos, vel: v, r: 0.016 + 0.05 * u * u, life: g.rng.range(0.8, 2.2), team })
+        g.drops.push(Drop { pos, vel: v, r: 0.0035 + 0.017 * u * u * u * u, life: g.rng.range(0.8, 2.2), team })
     }
 }
 
 /// Paints a splat on a surface. The oldest splat goes once the field is full.
 pub fn Game.stain(mut g: Game, pos: V3, n: V3, size: f32, team: u64) {
-    let d = Decal { pos, n, size, seed: g.rng.unit() * 100.0, team, born: g.time }
+    g.mark(Decal { pos, n, size: size * 1.7, seed: g.rng.unit() * 100.0, team, born: g.time, pool: 0.0 })
+}
+
+fn Game.mark(mut g: Game, made: Decal) {
+    let d = made
+    // Big ones shrink until all four corners have something to land on.
+    if d.size > 0.3 {
+        let r = if std.f32.abs(d.n.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { d.n.cross(v3(0.0, 1.0, 0.0)).norm() }
+        let u = d.n.cross(r)
+        for _i in 0..5 {
+            let fits = true
+            for q in [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let at = d.pos.mad(d.n, 0.08).mad(r, q.0 * d.size * 0.32).mad(u, q.1 * d.size * 0.32)
+                if fits && !g.world.ray(at, d.n.scale(-1.0), 0.16).hit { fits = false }
+            }
+            if fits { break }
+            d.size *= 0.62
+        }
+    }
     if g.decals.len() < MAX_DECALS { g.decals.push(d) } else { g.decals[g.next_decal] = d }
     g.next_decal = (g.next_decal + 1) % MAX_DECALS
 }
@@ -535,17 +646,41 @@ fn Game.splat_down(mut g: Game, pos: V3, size: f32, team: u64) {
 fn Game.explode(mut g: Game, pos: V3, size: f32, damage: f32, by: u64, team: u64, cause: Cause) {
     g.blasts.push(Blast { pos, age: 0.0, size, team })
     g.say(.Burst, pos, 1.0)
-    g.spill(pos, v3(0.0, 3.0, 0.0), 60, team)
+    g.spill(pos, v3(0.0, 3.5, 0.0), 190, team)
+    g.mist(pos, v3(0.0, 1.2, 0.0), 16, size * 0.34, team)
+    for _i in 0..5 { g.puff(pos.mad(g.rng.dir(), 0.4), g.rng.dir().scale(1.5).add(v3(0.0, 1.5, 0.0)), 0.7, 1.8, g.rng.range(0.9, 1.8), .Smoke, team) }
+    g.puff(pos, v3(0.0, 0.5, 0.0), 0.9, 3.5, 0.16, .Fire, team)
+    g.bespatter(pos, size + 1.5)
     g.shake = maxf(g.shake, clampf(1.3 - pos.dist(g.men[0].pos) / 14.0, 0.0, 1.0))
-    for _i in 0..7 {
+    for _i in 0..12 {
         let d = g.rng.dir()
         let h = g.world.ray(pos, d, size)
         if h.hit { g.stain(pos.mad(d, h.t), h.n, g.rng.range(0.8, 2.0), team) }
     }
     g.splat_down(pos, size * 0.8, team)
-    for _i in 0..5 {
-        let up = g.rng.dir().scale(5.0).add(v3(0.0, 5.0, 0.0))
-        g.toss_gib(pos, up, .Chunk, g.rng.range(0.06, 0.13), team)
+    for _i in 0..9 {
+        let up = g.rng.dir().scale(5.5).add(v3(0.0, 5.0, 0.0))
+        g.toss_gib(pos, up, if g.rng.unit() < 0.7 { .Chunk } else { .Shard }, g.rng.range(0.03, 0.08), team)
+    }
+    // The dead are not safe either.
+    for k in 0..g.pieces.len() {
+        let p = g.pieces[k]
+        let far = p.pos.dist(pos)
+        if far > size * 0.75 || p.life <= 0.0 { continue }
+        let push = p.pos.sub(pos).norm().scale(6.0 * (1.0 - far / size)).add(v3(0.0, 4.0, 0.0))
+        if has(p.parts, CHEST) && has(p.parts, HIPS) && p.parts & (LIMBS | HEAD) != 0 && p.age > 0.4 {
+            g.pieces[k].life = 0.0
+            g.gone.push(p)
+        } else {
+            g.pieces[k].vel = p.vel.add(push)
+            g.pieces[k].spin = g.rng.dir().scale(9.0)
+            g.pieces[k].still = false
+            g.pieces[k].over = -1.0
+        }
+    }
+    while g.gone.len() > 0 {
+        let p = g.gone.pop() ?? break
+        g.shatter(p.pos.add(v3(0.0, 0.2, 0.0)), p.b, p.parts, p.pos.sub(pos).norm().scale(4.0), p.team)
     }
     for j in 0..MEN {
         let o = g.men[j]
@@ -614,7 +749,11 @@ fn Game.step_shots(mut g: Game, dt: f32) {
             } else {
                 let a = arm(if s.ammo == .Knuckle { 0 } else { 1 })
                 let gore = g.men[hit_j].team
-                g.spill(at, dir.scale(2.5), if hit_head { 16 } else { 8 }, gore)
+                g.spill(at, dir.scale(3.0), if hit_head { 40 } else { 24 }, gore)
+                g.spill(at, dir.scale(-1.4), 9, gore)
+                g.mist(at, dir.scale(1.6), 3, if hit_head { 0.34 } else { 0.24 }, gore)
+                if g.rng.unit() < 0.35 { g.toss_gib(at, dir.scale(3.0).add(g.rng.dir().scale(1.5)).add(v3(0.0, 2.0, 0.0)), .Chunk, g.rng.range(0.012, 0.035), gore) }
+                g.men[hit_j].scalped = hit_head
                 g.say(.Splat, at, 0.7)
                 // Blood carries through onto whatever stands behind.
                 let back = g.world.ray(at, dir, 5.0)
@@ -632,7 +771,7 @@ fn Game.step_shots(mut g: Game, dt: f32) {
             if s.bounces == 0 {
                 g.stain(at, wall.n, g.rng.range(0.18, 0.4), s.team)
                 g.spill(at, wall.n.scale(2.0), 3, s.team)
-                if g.rng.unit() < 0.25 { g.toss_gib(at, wall.n.scale(2.5).add(g.rng.dir()), if s.ammo == .Eyeball { .Eye } else { .Bone }, 0.05, s.team) }
+                if g.rng.unit() < 0.25 { g.toss_gib(at, wall.n.scale(2.5).add(g.rng.dir()), if s.ammo == .Eyeball { .Eye } else { .Bone }, if s.ammo == .Eyeball { 0.02 } else { 0.03 }, s.team) }
                 g.say(.Splat, at, 0.25)
                 continue
             }
@@ -665,7 +804,7 @@ fn Game.step_gore(mut g: Game, dt: f32) {
         let move_by = d.vel.scale(dt)
         let h = g.world.ray(d.pos, move_by, 1.0)
         if h.hit {
-            if d.r > 0.03 || g.rng.unit() < 0.12 { g.stain(d.pos.mad(move_by, h.t), h.n, d.r * g.rng.range(4.0, 11.0), d.team) }
+            if d.r > 0.012 || g.rng.unit() < 0.14 { g.stain(d.pos.mad(move_by, h.t), h.n, d.r * g.rng.range(9.0, 21.0), d.team) }
         } else if d.life > 0.0 {
             d.pos = d.pos.add(move_by)
             keep.push(d)
@@ -686,7 +825,7 @@ fn Game.step_gore(mut g: Game, dt: f32) {
                 b.vel = b.vel.mad(h.n, -1.5 * b.vel.dot(h.n)).scale(0.62)
                 if b.wet {
                     b.wet = false
-                    g.stain(b.pos, h.n, b.size * g.rng.range(3.0, 6.0), b.team)
+                    g.stain(b.pos, h.n, minf(b.size * g.rng.range(4.0, 8.0), 0.7), b.team)
                     g.say(.Splat, b.pos, 0.2)
                 }
                 if b.vel.len() < 0.7 && h.n.y > 0.5 { b.still = true }
@@ -733,4 +872,12 @@ fn Game.step_rain(mut g: Game, dt: f32) {
     let r = 7.0 * std.f32.sqrt(g.rng.unit())
     let at = v3(g.rain_at.x + r * cosf(a), 26.0, g.rain_at.z + r * sinf(a))
     g.shots.push(Shot { pos: at, vel: v3(0.0, -24.0, 0.0), ammo: .Bag, owner: g.rain_by, team: g.men[g.rain_by].team, life: 1.0, bounces: 2, spin: a, cause: .Rain })
+}
+
+/// Throws blood on your visor if something burst within `reach` metres of your face.
+fn Game.bespatter(mut g: Game, at: V3, reach: f32) {
+    let d = at.dist(g.men[0].eye())
+    if g.phase != .Play || !g.men[0].alive || d > reach { return }
+    if g.splash < 0.1 { g.splash_no += 1.0 }
+    g.splash = minf(g.splash + 0.75 * (1.2 - d / reach), 1.0)
 }
