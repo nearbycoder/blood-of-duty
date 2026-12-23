@@ -1,0 +1,171 @@
+/// The front page's way in. It can post soldiers where it wants them, shoot them, turn the
+/// weather and hold a gun up to the camera. A match never touches any of this.
+namespace bloodofduty
+
+/// Where a soldier has been told to stand, and what to do there.
+@derive(Copy)
+pub struct Post {
+    pub on: bool = false
+    pub pos: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub arm: u64 = 0
+    pub hp: f32 = FULL
+    pub slap: bool = false
+    pub fire: bool = false
+    /// Gun lowered, so there is a face to look at.
+    pub easy: bool = false
+    /// Seconds until a replacement turns up; below zero nobody does.
+    pub back: f32 = 1.6
+}
+
+/// A gun held up to the camera, and how long ago it went off.
+@derive(Copy)
+pub struct Display { pub arm: u64, pub pos: V3, pub b: Basis, pub flash: f32 }
+
+/// The visitor's side. Neither squad, so both of them bleed.
+pub const VISITOR: u64 = 2
+/// How far the pointer reaches.
+const REACH: f32 = 70.0
+
+/// Keeps soldier `i` at their post.
+fn Game.stand(mut g: Game, i: u64, dt: f32) {
+    let p = g.posts[i]
+    if !g.men[i].alive {
+        if p.back < 0.0 { return }
+        g.men[i].respawn = minf(g.men[i].respawn, p.back) - dt
+        if g.men[i].respawn > 0.0 { return }
+        g.muster(i)
+    }
+    let m = g.men[i]
+    m.pos = v3(p.pos.x, m.pos.y, p.pos.z)
+    m.vel = v3(0.0, minf(m.vel.y, 0.0), 0.0)
+    m.yaw = p.yaw
+    m.pitch = p.pitch
+    m.shield = 0.0
+    m.ammo = [32, 6, 3]
+    g.men[i] = m
+    g.act(i, Intent { pick: p.arm, slap: p.slap, fire: p.fire, aim: !p.easy }, dt)
+}
+
+/// Puts a whole new soldier at post `i`.
+fn Game.muster(mut g: Game, i: u64) {
+    let p = g.posts[i]
+    g.men[i] = Man { pos: p.pos, vel: v3(0.0, 0.0, 0.0), yaw: p.yaw, pitch: p.pitch, team: i / SQUAD, hp: p.hp, shield: 0.0, arm: p.arm, aim: if p.easy { 0.0 } else { 1.0 } }
+}
+
+/// Fires one round of weapon `k` (3 throws a bag) from `from` towards `dir`.
+pub fn Game.volley(mut g: Game, k: u64, from: V3, dir: V3) {
+    if k >= ARMS {
+        g.shots.push(Shot { pos: from, vel: dir.scale(20.0).add(v3(0.0, 2.5, 0.0)), ammo: .Bag, owner: MEN, team: VISITOR, life: 1.6, bounces: 9, spin: 0.0, cause: .Burst })
+        return
+    }
+    let a = arm(k)
+    for _p in 0..a.pellets {
+        let way = dir.add(g.rng.dir().scale(a.spread * 0.55 * g.rng.unit())).norm()
+        // A lobbed heart needs lifting to land where it was pointed.
+        let speed = if k == 2 { a.speed * 1.5 } else { a.speed }
+        g.shots.push(Shot { pos: from, vel: way.scale(speed), ammo: a.ammo, owner: MEN, team: VISITOR, life: 2.4, bounces: if a.ammo == .Eyeball { 1 } else { 0 }, spin: g.rng.range(0.0, TAU), cause: .Arm { i: k } })
+    }
+    g.say([Sound.Knuckle, .Scatter, .Cannon][k], from, 0.8)
+}
+
+/// What a ray runs into: metres to the wall, or minus the metres to a soldier.
+pub fn Game.probe(g: Game, from: V3, dir: V3) -> f32 {
+    let to = from.mad(dir, REACH)
+    let wall = g.world.ray(from, dir, REACH)
+    let near = if wall.hit { wall.t } else { REACH }
+    let man: f32 = REACH * 2.0
+    for o in g.men {
+        if !o.alive { continue }
+        if o.struck(from, to, 0.05) is .Some(k) { man = minf(man, k.0 * REACH) }
+    }
+    if man < near { -man } else { near }
+}
+
+/// Verbs for `bod_show`. The JavaScript side has the same list.
+const SHOW_POST: u32 = 0
+const SHOW_CLEAR: u32 = 1
+const SHOW_SHOOT: u32 = 2
+const SHOW_PROBE: u32 = 3
+const SHOW_SKY: u32 = 4
+const SHOW_BAGS: u32 = 5
+const SHOW_GUN: u32 = 6
+const SHOW_COUNT: u32 = 7
+const SHOW_FIXED: u32 = 8
+
+pub fn Session.show(mut s: Session, verb: u32, a: [f32]) -> f32 {
+    if a.len() < 10 { return 0.0 }
+    match verb {
+        SHOW_POST => {
+            // Soldier, place, yaw, pitch, weapon, blood, seconds to come back, and 1 to slap, 2 to fire or 3 to stand easy.
+            let i = clampf(a[0], 0.0, 9.0).to_u64()
+            let was = s.game.posts[i].on
+            s.game.posts[i] = Post { on: true, pos: v3(a[1], a[2], a[3]), yaw: a[4], pitch: a[5], arm: clampf(a[6], 0.0, 2.0).to_u64(), hp: a[7], back: a[8], slap: a[9] == 1.0, fire: a[9] == 2.0, easy: a[9] == 3.0 }
+            if !was { s.game.muster(i) }
+        },
+        SHOW_CLEAR => {
+            // An empty field: nobody comes back until they are posted.
+            s.game.reset()
+            for i in 0..MEN {
+                s.game.posts[i] = Post {}
+                s.game.men[i].alive = false
+                s.game.men[i].respawn = 1000000.0
+            }
+        },
+        SHOW_SHOOT => { s.game.volley(clampf(a[0], 0.0, 3.0).to_u64(), v3(a[1], a[2], a[3]), v3(a[4], a[5], a[6]).norm()) },
+        SHOW_PROBE => { return s.game.probe(v3(a[0], a[1], a[2]), v3(a[3], a[4], a[5]).norm()) },
+        SHOW_SKY => {
+            // How hard it should be raining blood, and where the fat drops should land.
+            s.game.sky = if a[0] < 0.0 { .None } else { .Some(minf(a[0], 1.0)) }
+            s.game.under = v3(a[1], 0.0, a[2])
+        },
+        SHOW_BAGS => {
+            s.game.rain = 16
+            s.game.rain_wait = 0.0
+            s.game.rain_by = MEN
+            s.game.rain_at = v3(a[0], 0.0, a[1])
+        },
+        SHOW_GUN => {
+            s.rack = if a[0] < 0.0 { .None } else {
+                .Some(Display { arm: clampf(a[0], 0.0, 2.0).to_u64(), pos: v3(a[1], a[2], a[3]), b: Basis.look(a[4], a[5]).roll(a[6]), flash: a[7] })
+            }
+        },
+        SHOW_COUNT => {
+            let g = s.game
+            return match a[0].to_u64() {
+                0 => g.tally.to_f32(),
+                1 => g.marker,
+                2 => g.drops.len().to_f32(),
+                3 => g.decals.len().to_f32(),
+                4 => (g.gibs.len() + g.pieces.len()).to_f32(),
+                _ => g.pieces.len().to_f32(),
+            }
+        },
+        SHOW_FIXED => { return s.scene.fixed[clampf(a[0], 0.0, 5.0).to_u64()].to_f32() },
+        _ => {},
+    }
+    0.0
+}
+
+/// Adds the gun on display to the scene.
+fn Session.present(mut s: Session) {
+    let .Some(d) = s.rack else { return }
+    let m = Man { pos: d.pos, vel: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0, team: 0, arm: d.arm }
+    s.scene.gun(m, d.pos, d.b, 1.0, s.game.time)
+    if d.flash > 0.0 {
+        let at = d.b.at(d.pos, 0.0, 0.03, 0.78)
+        let big = [0.09f32, 0.17, 0.15][d.arm]
+        s.scene.cloud(at, big, v3(1.0, 0.55, 0.22), d.flash, s.game.time * 7.0, 0.15, 14.0, 3.4)
+        s.scene.cloud(d.b.at(at, 0.0, 0.0, big), big * 0.7, v3(1.0, 0.40, 0.14), d.flash * 0.9, s.game.time * 9.0, 0.25, 8.0, 3.0)
+    }
+}
+
+/// `args` always has ten numbers; what they mean depends on the verb.
+@export("bod_show")
+pub fn bod_show(handle: u64, verb: u32, args: [f32]) -> f32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0.0 }
+    let v = s.show(verb, args)
+    std.hot.box_put<Session>(handle, move s)
+    v
+}

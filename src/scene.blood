@@ -14,7 +14,7 @@ pub const MESHES: u64 = 6
 
 /// Floats per `Inst`, `Man`, `Decal`, `Hud` and `Puff` in the shaders.
 pub const INST_F: u64 = 24
-pub const MAN_F: u64 = 200
+pub const MAN_F: u64 = 232
 pub const DECAL_F: u64 = 12
 pub const HUD_F: u64 = 12
 pub const PUFF_F: u64 = 12
@@ -38,6 +38,9 @@ const VEN: V3 = V3 { x: 0.085, y: 0.004, z: 0.012 }
 
 pub fn blood_of(team: u64) -> V3 { if team == 0 { ART } else { VEN } }
 
+/// Skin, for as long as it lasts: flushed on one side, drained on the other.
+fn hide_of(team: u64) -> V3 { if team == 0 { v3(0.36, 0.235, 0.185) } else { v3(0.262, 0.270, 0.268) } }
+
 /// How a surface looks: the shader's material number, gloss, glow, and whether it belongs to the
 /// first-person view model.
 @derive(Copy)
@@ -56,8 +59,12 @@ pub struct Scene {
     // The body being put together: where its header starts, its capsules so far, and its bounds.
     body: u64
     caps: u64
+    /// Holes in its skin, each a place and a radius.
+    holes: Vec<f32>
     lo: V3
     hi: V3
+    /// How fast the thing being drawn is moving, for motion blur and steady edges.
+    moving: V3
 }
 
 /// The camera, in the terms the shaders want.
@@ -72,9 +79,9 @@ fn put(mut v: Vec<f32>, a: V3, w: f32) {
 }
 
 fn Scene.prop(mut s: Scene, mesh: u64, pos: V3, ax: V3, ay: V3, az: V3, l: Look) {
-    put(mut s.props[mesh], ax, 0.0)
-    put(mut s.props[mesh], ay, 0.0)
-    put(mut s.props[mesh], az, 0.0)
+    put(mut s.props[mesh], ax, s.moving.x)
+    put(mut s.props[mesh], ay, s.moving.y)
+    put(mut s.props[mesh], az, s.moving.z)
     put(mut s.props[mesh], pos, 1.0)
     put(mut s.props[mesh], l.col, 1.0)
     put(mut s.props[mesh], v3(l.kind, l.gloss, l.glow), l.near)
@@ -122,7 +129,7 @@ fn Scene.bag(mut s: Scene, pos: V3, b: Basis, h: f32, team: u64, near: f32) {
 
 pub fn Scene.new(w: World) -> Scene {
     let zero = v3(0.0, 0.0, 0.0)
-    let s = Scene { props: [], fixed: [], men: [], decals: [], puffs: [], hud: [], widths: Vec.filled(48, 0.86), body: 0, caps: 0, lo: zero, hi: zero }
+    let s = Scene { props: [], fixed: [], men: [], decals: [], puffs: [], hud: [], widths: Vec.filled(48, 0.86), body: 0, caps: 0, holes: [], lo: zero, hi: zero, moving: zero }
     for _k in 0..MESHES { s.props.push([]) }
     s.build_map(w)
     for k in 0..MESHES { s.fixed.push(s.props[k].len()) }
@@ -303,6 +310,7 @@ fn Scene.drip_stand(mut s: Scene, p: V3, team: u64) {
 fn Scene.begin(mut s: Scene, team: u64, shield: f32, seed: f32, ground: f32, near: f32, head: V3, head_kind: f32, hb: Basis, chest: V3, vest: f32, cb: Basis, wound: V3) {
     s.body = s.men.len()
     s.caps = 0
+    s.holes.clear()
     s.lo = v3(9999.0, 9999.0, 9999.0)
     s.hi = v3(-9999.0, -9999.0, -9999.0)
     put(mut s.men, s.lo, team.to_f32())
@@ -344,7 +352,44 @@ fn Scene.finish(mut s: Scene) {
     s.men[at + 5] = s.hi.y
     s.men[at + 6] = s.hi.z
     s.men[at + 8] = s.caps.to_f32()
+    while s.men.len() < at + 200 { s.men.push(0.0) }
+    s.men.append_copy(s.holes)
     while s.men.len() < at + MAN_F { s.men.push(0.0) }
+}
+
+/// Opens a hole `r` wide in the skin at `p`, facing `out`, with what held it on still hanging off.
+fn Scene.hole(mut s: Scene, p: V3, out: V3, r: f32, team: u64, near: f32, swing: f32) {
+    if s.holes.len() >= 32 { return }
+    put(mut s.holes, p, r)
+    if near < 0.0 { return }
+    let down = v3(0.0, -1.0, 0.0).mad(out, 0.28 + 0.16 * sinf(swing)).norm()
+    let over = down.cross(out).norm()
+    // Strings of it, because it never comes away clean.
+    let string = Look { col: if team == 0 { v3(0.30, 0.045, 0.035) } else { v3(0.17, 0.04, 0.05) }, kind: 10.0, gloss: 0.8, near }
+    for i in 0..3 {
+        let f = i.to_f32()
+        let x = (f - 1.0) * 0.5 + 0.12 * sinf(r * 700.0 + f * 5.0)
+        let long = r * (0.35 + 0.75 * std.f32.abs(sinf(r * 900.0 + f * 2.3)))
+        let from = p.mad(out, -0.006).mad(over, x * r).mad(down, r * (0.90 - 0.5 * x * x))
+        let mid = from.mad(down, long * 0.5).mad(out, r * 0.10).mad(over, r * 0.10 * sinf(swing * 0.8 + f * 1.7))
+        let end = mid.mad(v3(0.0, -1.0, 0.0), long * 0.6).mad(over, r * 0.12 * sinf(swing * 0.8 + f * 1.7 - 0.7))
+        s.rod(from, mid, r * 0.050, string)
+        s.rod(mid, end, r * 0.032, string)
+        s.prop(BEAD, end, v3(r * 0.055, 0.0, 0.0), v3(0.0, r * 0.075, 0.0), v3(0.0, 0.0, r * 0.055), string)
+    }
+}
+
+/// The same on capsule `cap`: `along` it from 0 to 1 and `turn` round it from the front. `way` is -1
+/// for limbs built downwards.
+fn Scene.tear(mut s: Scene, cap: u64, along: f32, turn: f32, r: f32, b: Basis, way: f32, team: u64, near: f32, swing: f32) {
+    let k = s.body + 40 + cap * 8
+    let a = v3(s.men[k], s.men[k + 1], s.men[k + 2])
+    let z = v3(s.men[k + 4], s.men[k + 5], s.men[k + 6])
+    let rb = s.men[k + 7] - std.f32.floor(s.men[k + 7])
+    let ax = z.sub(a).norm()
+    let side = b.r.mad(ax, -b.r.dot(ax)).norm()
+    let out = ax.cross(side).scale(way * cosf(turn)).mad(side, sinf(turn))
+    s.hole(a.lerp(z, along).mad(out, mix(s.men[k + 3], rb, along) * (1.0 + 0.2 * sinf(along * PI))), out, r, team, near, swing)
 }
 
 /// Bends a joint: the point `la` from `a` and `lb` from `b`, pushed towards `way`.
@@ -382,8 +427,12 @@ pub fn Scene.frame(mut s: Scene, g: Game, cam: Camera, mine: bool) {
     s.hud.clear()
     for i in 0..MEN {
         let m = g.men[i]
-        if m.alive && !(mine && i == 0) && seen(g.world, cam, m.pos, 1.8) { s.soldier(m, i, g.time) }
+        if m.alive && !(mine && i == 0) && seen(g.world, cam, m.pos, 1.8) {
+            s.moving = m.vel
+            s.soldier(m, i, g.time)
+        }
     }
+    s.moving = v3(0.0, 0.0, 0.0)
     for p in g.pieces { if seen(g.world, cam, v3(p.pos.x, p.pos.y - 0.1, p.pos.z), 0.3) { s.remains(p) } }
     for k in [1.0f32, -1.0] {
         for p in [v3(-24.4, 1.50, -13.6), v3(-15.6, 1.50, -13.8), v3(-22.0, 1.50, -8.3)] {
@@ -397,6 +446,7 @@ pub fn Scene.frame(mut s: Scene, g: Game, cam: Camera, mine: bool) {
 
     for q in g.shots {
         let k = Basis.along(q.vel).roll(q.spin)
+        s.moving = q.vel
         match q.ammo {
             .Knuckle => {
                 let l = Look { col: BONE, kind: 13.0, gloss: 0.6, glow: 0.25 }
@@ -408,13 +458,18 @@ pub fn Scene.frame(mut s: Scene, g: Game, cam: Camera, mine: bool) {
             .Bag => s.bag(q.pos, k.tip(q.spin * 0.5), 0.30, q.team, 0.0),
         }
     }
-    for b in g.gibs { s.scrap(b, g.time) }
+    for b in g.gibs {
+        s.moving = if b.still { v3(0.0, 0.0, 0.0) } else { b.vel }
+        s.scrap(b, g.time)
+    }
     for d in g.drops {
         // Droplets stretch along their path.
         let k = Basis.along(d.vel)
+        s.moving = d.vel
         let long = d.r * (1.0 + minf(d.vel.len() * 0.45, 3.2))
         s.prop(BEAD, d.pos, k.r.scale(d.r), k.u.scale(d.r), k.f.scale(long), Look { col: blood_of(d.team).scale(0.55), kind: 9.0, gloss: 0.9 })
     }
+    s.moving = v3(0.0, 0.0, 0.0)
     for p in g.pickups {
         if !p.fixed {
             // Whatever the dead had left, lying beside them.
@@ -488,6 +543,14 @@ fn Scene.scrap(mut s: Scene, b: Gib, time: f32) {
         .Eye => {
             s.eye(b.pos, k.f, r, b.team, 0.0)
             s.rod(k.at(b.pos, 0.0, 0.0, -r), k.at(b.pos, r * 0.5, 0.0, -r * 3.4), r * 0.16, flesh)
+        }
+        .Skin => {
+            // A curl of it, inside out in places.
+            let hide = Look { col: hide_of(b.team), kind: 20.0, gloss: 0.4 }
+            let up = if b.still { Basis { r: v3(cosf(b.spin), 0.0, sinf(b.spin)), u: v3(-sinf(b.spin), 0.0, cosf(b.spin)), f: v3(0.0, 1.0, 0.0) } } else { k }
+            s.prop(BALL, b.pos, up.r.scale(r), up.u.scale(r * 0.62), up.f.scale(0.0035), hide)
+            let bent = up.f.scale(0.8).mad(up.r, 0.6)
+            s.prop(BALL, b.pos.mad(up.r, r * 0.95).mad(up.f, r * 0.22), up.r.scale(0.8).mad(up.f, 0.6).scale(r * 0.5), up.u.scale(r * 0.45), bent.scale(0.003), hide)
         }
         .Heart => s.heart(b.pos, k, r * (1.0 + 0.06 * sinf(time * 9.0)), b.team, 0.0),
         .Shard => {
@@ -577,6 +640,7 @@ fn Scene.carcass(mut s: Scene, o: V3, b: Basis, parts: u64, team: u64, seed: f32
     let kind: f32 = if !has(parts, HEAD) { 0.0 } else if has(parts, SPLIT) { 3.0 } else if has(parts, BARE) { 2.0 } else { 1.0 }
     let nod = b.turn(b.r, 0.5 * k0.loose(3.0)).turn(b.u, 0.8 * k0.loose(4.0))
     s.begin(team, 0.0, seed, floor, 0.0, head, kind, nod, chest, if trunk && !bare { 1.0 } else { 0.0 }, b, v3(1.0, 0.0, maxf(age, 0.01)))
+    if bare { s.men[s.body + 39] = 1.0 } // no skin at all
     if trunk {
         s.limb(k0.at(-0.17, 0.44, 0.0), 0.070, k0.at(0.17, 0.44, 0.0), 0.070, FLESH)
         s.limb(k0.at(0.0, 0.42, 0.0), 0.095, k0.at(0.0, 0.56, 0.02), 0.052, FLESH)
@@ -625,6 +689,15 @@ fn Scene.carcass(mut s: Scene, o: V3, b: Basis, parts: u64, team: u64, seed: f32
             let to = k0.drop(b.at(from, 0.11 * sinf(seed + t * 2.1), way * 0.06 * t, 0.05 * cosf(seed * 2.0 + t * 1.7)).add(v3(0.0, -0.07 * t, 0.0)), 0.022)
             s.limb(from, 0.024, to, 0.021, GUT)
             from = to
+        }
+    }
+    if !bare {
+        // What killed them went through the skin first.
+        if kind > 0.5 { s.hole(head.mad(nod.f, 0.07 * cosf(seed)).mad(nod.r, 0.07 * sinf(seed)).mad(nod.u, 0.03 * sinf(seed * 3.0)), nod.f, 0.05 + 0.03 * std.f32.abs(sinf(seed * 5.0)), team, -1.0, 0.0) }
+        for i in 0..7 {
+            let f = seed * 3.7 + i.to_f32() * 2.399
+            let cap = (std.f32.abs(sinf(f * 1.9)) * s.caps.to_f32() * 0.999).to_u64()
+            s.tear(cap, 0.2 + 0.6 * std.f32.abs(sinf(f * 3.1)), f * 2.0, 0.06 + 0.06 * std.f32.abs(sinf(f * 4.3)), b, 1.0, team, -1.0, 0.0)
         }
     }
     s.finish()
@@ -677,6 +750,7 @@ fn Scene.soldier(mut s: Scene, m: Man, i: u64, time: f32) {
     s.limb(trunk.at(chest, -0.16, 0.08, 0.0), 0.068, trunk.at(chest, 0.16, 0.08, 0.0), 0.068, FLESH)
     s.limb(trunk.at(chest, 0.0, 0.05, 0.0), 0.095, head.lerp(neck, 0.45), 0.052, FLESH)
     s.limb(hip_l, 0.098, hip_r, 0.098, CLOTH)
+    let arm_l = s.caps
     if one {
         s.stub(trunk.at(chest, -0.215, 0.07, 0.0), trunk.r.scale(-1.0), 0.058)
     } else {
@@ -684,20 +758,42 @@ fn Scene.soldier(mut s: Scene, m: Man, i: u64, time: f32) {
         s.limb(sh_l, 0.057, el, 0.044, CLOTH)
     }
     let el_r = joint(sh_r, grip, 0.28, 0.27, b.r.scale(0.7).mad(up, -0.8))
+    let arm_r = s.caps
     s.limb(sh_r, 0.057, el_r, 0.044, CLOTH)
     if !one {
         let el = joint(sh_l, left, 0.28, 0.27, b.r.scale(-0.8).mad(up, -0.7))
         s.limb(el, 0.045, left, 0.030, FLESH)
         s.limb(left, 0.037, left.mad(aim.r, 0.045).mad(aim.u, 0.012), 0.024, LEATHER)
     }
+    let fore_r = s.caps
     s.limb(el_r, 0.045, grip, 0.030, FLESH)
     s.limb(aim.at(grip, 0.0, -0.035, -0.015), 0.034, aim.at(grip, -0.012, -0.03, 0.03), 0.024, LEATHER)
+    let legs = s.caps
     s.limb(hip_l, 0.085, knee_l, 0.058, CLOTH)
     s.limb(knee_l, 0.058, foot_l, 0.044, CLOTH)
     s.limb(hip_r, 0.085, knee_r, 0.058, CLOTH)
     s.limb(knee_r, 0.058, foot_r, 0.044, CLOTH)
     s.limb(foot_l, 0.052, b.at(foot_l, -0.02, -0.035, 0.15), 0.040, LEATHER)
     s.limb(foot_r, 0.052, b.at(foot_r, 0.03, -0.035, 0.15), 0.040, LEATHER)
+    for k in 0..m.tears.len() {
+        let t = m.tears[k]
+        if t.z <= 0.0 { continue }
+        let zone = std.f32.floor(t.x)
+        let along = t.x - zone
+        let swing = time * 5.0 + t.y * 9.0 + m.stride
+        if zone < 0.5 {
+            let out = look.f.scale(cosf(t.y)).mad(look.r, sinf(t.y))
+            s.hole(head.mad(out, 0.086).mad(look.u, 0.07 * along - 0.055), out, t.z * 0.8, m.team, 0.0, swing)
+            continue
+        }
+        if one && (zone == 3.0 || zone == 4.0) { continue }
+        let (cap, way): (u64, f32) = match zone.to_u64() {
+            1 => (0, 1.0), 2 => (2, 1.0), 3 => (arm_l, -1.0), 4 => (arm_r + 1, -1.0), 5 => (arm_r, -1.0), 6 => (fore_r, -1.0),
+            7 => (legs, -1.0), 8 => (legs + 1, -1.0), 9 => (legs + 2, -1.0), _ => (legs + 3, -1.0),
+        }
+        // Below the plate, where there is a plate.
+        s.tear(cap, if zone == 1.0 { along * 0.4 } else { along }, t.y, t.z, b, way, m.team, 0.0, swing)
+    }
     s.finish()
 
     s.gun(m, grip, aim, 0.0, time)
@@ -765,6 +861,7 @@ fn Scene.hands(mut s: Scene, m: Man, cam: Camera, time: f32) {
     s.limb(tilt.at(grip, 0.020, -0.004, 0.0), 0.0105, tilt.at(grip, 0.017, 0.004, 0.062 - 0.012 * minf(m.flash * 20.0, 1.0)), 0.0078, FLESH)
     let wrist_l = hand_l.lerp(elbow_l, 0.17)
     s.limb(elbow_l, 0.062, elbow_l.lerp(wrist_l, 0.38), 0.052, CLOTH)
+    let fore_l = s.caps
     s.limb(elbow_l.lerp(wrist_l, 0.26), 0.046, wrist_l, 0.028, FLESH)
     s.limb(wrist_l, 0.029, tilt.at(hand_l, -0.012, -0.010, 0.0), 0.030, LEATHER)
     for i in 0..4 {
@@ -772,6 +869,11 @@ fn Scene.hands(mut s: Scene, m: Man, cam: Camera, time: f32) {
         s.limb(tilt.at(hand_l, 0.006, -0.018, z), 0.0108, tilt.at(hand_l, 0.031, 0.012, z), 0.0085, if i % 2 == 0 { LEATHER } else { FLESH })
     }
     s.limb(tilt.at(hand_l, -0.026, -0.012, 0.0), 0.0118, tilt.at(hand_l, -0.030, 0.026, 0.026), 0.0085, FLESH)
+    // Wherever you were hit, you see it on your arms.
+    for k in 0..m.tears.len() {
+        let t = m.tears[k]
+        if t.z > 0.0 { s.tear(if k % 2 == 0 { fore_l } else { 1 }, 0.40 + 0.52 * (t.x - std.f32.floor(t.x)), t.y * 0.6, t.z * 0.42, Basis { r: v.r, u: v.f, f: v.u }, -1.0, m.team, 1.0, time * 5.0 + t.y * 9.0) }
+    }
     s.finish()
     if m.slap > 0.0 { s.bag(v.at(hand_l, 0.05, 0.09, 0.08), v.roll(0.9 - 1.8 * slap_curve(m.slap)), 0.34, m.team, 1.0) }
     if m.toss > 0.45 { s.bag(v.at(hand_l, 0.0, 0.10, 0.05), v, 0.24, m.team, 1.0) }

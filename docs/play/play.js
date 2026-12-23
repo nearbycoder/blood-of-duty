@@ -14,7 +14,7 @@ let turn = 0, tilt = 0, gun = 0, pick = 3, active = false, started = false, over
 let sprint = false, crouch = false, push = 0, wizard = null, engine, ooze;
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('blood-of-duty')) ?? {}; } catch { return {}; } })();
-const opts = { sens: 1, stick: 1, vol: 0.8, sharp: '2', invert: false, rumble: true, ...saved };
+const opts = { sens: 1, stick: 1, vol: 0.8, sharp: '1.25', blur: true, invert: false, rumble: true, ...saved };
 
 function fail(e) {
   console.error(e);
@@ -45,7 +45,7 @@ for (const id of ['sens', 'stick', 'vol', 'sharp']) {
   $(id).value = opts[id];
   $(id).addEventListener('input', () => { opts[id] = id === 'sharp' ? $(id).value : +$(id).value; apply(); });
 }
-for (const id of ['invert', 'rumble']) {
+for (const id of ['blur', 'invert', 'rumble']) {
   $(id).checked = opts[id];
   $(id).addEventListener('input', () => { opts[id] = $(id).checked; apply(); });
 }
@@ -55,6 +55,7 @@ function apply() {
   if (!engine) return;
   engine.maxScale = +opts.sharp;
   engine.quality = 1;
+  engine.motionBlur = opts.blur;
   engine.speakers?.volume(opts.vol);
 }
 

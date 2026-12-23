@@ -37,3 +37,41 @@ test "every sound is audible, finite and within range" {
         assert top > 0.4 && top <= 1.0
     }
 }
+
+test "shots open holes in skin that spread, and a new soldier has none" {
+    let s = Session.new(7)
+    let _ = s.show(SHOW_CLEAR, Vec.filled(10, 0.0f32))
+    let post: Vec<f32> = [5.0, -10.0, 0.0, 20.0, 0.0, 0.0, 0.0, 5000.0, 0.5, 0.0]
+    let _ = s.show(SHOW_POST, post)
+    assert s.game.men[5].torn == 0
+    let _ = s.show(SHOW_SHOOT, [0.0, -12.0, 1.2, 20.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _k in 0..12 { s.game.step(Intent {}, DT) }
+    let early = s.game.men[5].tears[0].z
+    assert s.game.men[5].torn == 1 && early > 0.0
+    let scraps: u64 = 0
+    for b in s.game.gibs { if b.part == .Skin { scraps += 1 } }
+    assert scraps == 2
+    for _k in 0..60 { s.game.step(Intent {}, DT) }
+    assert s.game.men[5].tears[0].z > early
+    s.game.muster(5)
+    assert s.game.men[5].torn == 0
+}
+
+test "posted soldiers stand, burst when shot, and come back" {
+    let s = Session.new(5)
+    let _ = s.show(SHOW_CLEAR, Vec.filled(10, 0.0f32))
+    for m in s.game.men { assert !m.alive }
+    let post: Vec<f32> = [5.0, -10.0, 0.0, 20.0, 0.0, 0.0, 1.0, 100.0, 0.5, 0.0]
+    let _ = s.show(SHOW_POST, post)
+    assert s.game.men[5].alive && s.show(SHOW_PROBE, [-14.0, 1.2, 20.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) < -3.0
+    for _i in 0..3 {
+        let _ = s.show(SHOW_SHOOT, [1.0, -12.0, 1.2, 20.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        for _k in 0..8 { s.game.step(Intent {}, DT) }
+    }
+    assert s.game.tally >= 1 && s.game.gibs.len() > 8
+    for _k in 0..60 { s.game.step(Intent {}, DT) }
+    assert s.game.men[5].alive && std.f32.abs(s.game.men[5].pos.x + 10.0) < 0.01 && s.game.men[5].arm == 1
+    let _ = s.show(SHOW_SKY, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _k in 0..60 { s.game.step(Intent {}, DT) }
+    assert s.game.storm > 0.9
+}

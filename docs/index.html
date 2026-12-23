@@ -13,7 +13,7 @@
 <meta property="og:image" content="https://nearbycoder.github.io/blood-of-duty/assets/social.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A blood-soaked soldier with bared teeth beside the words Blood of Duty">
+<meta property="og:image:alt" content="A soldier with half the skin of the face shot away beside the words Blood of Duty">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://nearbycoder.github.io/blood-of-duty/">
 <link rel="icon" href="assets/icon.svg">
@@ -23,7 +23,8 @@
 <body>
 <main>
 
-<section class="hero" id="hero">
+<section class="hero" id="hero" data-scene="hero">
+  <div class="pin">
   <img class="scene" src="assets/hero.webp" width="1280" height="720" alt="" fetchpriority="high">
   <div class="tag">
     <h1><span>Blood</span> <span>of Duty</span></h1>
@@ -32,22 +33,27 @@
       <a class="play" href="play/">Play in your browser</a>
       <p>Free, nothing to install. Bring a controller or a mouse and keyboard, and a computer with a WebGPU browser.</p>
     </div>
-    <p class="live" id="live" hidden>That is the game running behind these words. Ten bots, live.</p>
+    <p class="live" id="live" hidden>That is the game running behind these words. Click to shoot somebody.</p>
+  </div>
   </div>
 </section>
 
-<section class="squads" aria-label="The two squads">
+<section class="squads" aria-label="The two squads" data-scene="squads">
+  <div class="pin">
   <article class="squad arterial">
-    <img src="assets/arterial.webp" width="1600" height="900" loading="lazy" alt="A skinned, blood-soaked soldier in a helmet and plate carrier, teeth bared, with a rifle raised">
+    <img src="assets/arterial.webp" width="1600" height="900" loading="lazy" alt="A soldier in dark kit aiming a rifle, half the skin of the face shot away to the muscle">
     <div><h2>Arterial</h2><p>Dark kit, full of oxygen and on your side. Mostly.</p></div>
   </article>
   <article class="squad venous">
-    <img src="assets/venous.webp" width="1600" height="900" loading="lazy" alt="A flayed soldier in pale, bloodied fatigues aiming across a wet yard at dusk">
+    <img src="assets/venous.webp" width="1600" height="900" loading="lazy" alt="A grey-skinned soldier in pale kit aiming a rifle, one side of the face torn open">
     <div><h2>Venous</h2><p>Pale kit, spent and on the way back to the heart. Yours.</p></div>
   </article>
+  <p class="hint">Hold the trigger on one of them. The skin goes first.</p>
+  </div>
 </section>
 
-<section class="guns" aria-labelledby="guns-h">
+<section class="guns" aria-labelledby="guns-h" data-scene="guns">
+  <div class="pin">
   <input type="radio" name="gun" id="g1" checked><input type="radio" name="gun" id="g2"><input type="radio" name="gun" id="g3">
   <div class="shots">
     <img src="assets/knuckler.webp" width="1600" height="900" loading="lazy" alt="First-person view of the Knuckler, a rifle fed with finger bones, firing across the yard">
@@ -69,10 +75,13 @@
       <div><p>Lobs a living heart. It lands, and then it bursts.</p>
         <dl><div><dt>Magazine</dt><dd>3 hearts</dd></div><div><dt>Good for</dt><dd>Groups</dd></div><div><dt>Kill feed says</dt><dd>Heartbroke</dd></div></dl></div>
     </div>
+    <p class="hint">They are yours to try. Click to fire.</p>
+  </div>
   </div>
 </section>
 
-<section class="gore" aria-labelledby="gore-h">
+<section class="gore" aria-labelledby="gore-h" data-scene="gore">
+  <div class="pin">
   <img class="scene" src="assets/gore.webp" width="1600" height="900" loading="lazy" alt="Severed limbs and a torn body on wet concrete in a spreading pool of blood">
   <div>
     <h2 id="gore-h">Nobody dies tidily</h2>
@@ -81,10 +90,12 @@
       <li><h3>Limbs leave</h3><p>Arms and legs come off, tumble, bleed and stay where they land.</p></li>
       <li><h3>Bodies split</h3><p>The scattergun cuts people in two. What was inside follows.</p></li>
     </ul>
+    <p class="hint">Scroll back up and he goes back together.</p>
+  </div>
   </div>
 </section>
 
-<section class="bags">
+<section class="bags" id="bags">
   <h2>When you run out of parts, use the bag</h2>
   <figure class="slap"><img src="assets/slap.webp" width="1600" height="900" loading="lazy" alt="A soldier coming apart beside the plinth, limbs and blood in the air"></figure>
   <ul>
@@ -92,20 +103,31 @@
     <li><h3>Throw <kbd>G</kbd></h3><p>It bounces, it settles, it goes off. Anyone nearby comes down in pieces.</p></li>
     <li><h3>Drink</h3><p>Run over a loose bag to top yourself up. You are the health bar.</p></li>
   </ul>
-  <figure class="rain"><img src="assets/storm.webp" width="1600" height="900" loading="lazy" alt="The arena under a red sky, blood running down every wall and pooling across the yard">
-    <figcaption><h3>Blood rain</h3><p>Every minute or so the weather turns. The sky goes red, the walls run and your visor needs a wipe.</p>
-    <h3>Transfusion <kbd>F</kbd></h3><p>Take five in one life and sixteen bags fall out of the sky wherever you are looking.</p></figcaption></figure>
+  <p class="hint">Click to splash, drag to smear, fling to throw. <button type="button" id="drink">Drink it all up</button></p>
 </section>
 
-<section class="made">
+<section class="rain" data-scene="rain">
+  <div class="pin">
+  <img class="scene" src="assets/storm.webp" width="1600" height="900" loading="lazy" alt="The arena under a red sky, blood running down every wall and pooling across the yard">
+  <div>
+    <h2>Blood rain</h2>
+    <p>Every minute or so the weather turns. The sky goes red, the walls run and your visor needs a wipe.</p>
+    <h3>Transfusion <kbd>F</kbd></h3>
+    <p>Take five in one life and sixteen bags fall out of the sky wherever you are looking.</p>
+    <button type="button" class="call" id="call">Call one in</button>
+  </div>
+  </div>
+</section>
+
+<section class="made" data-scene="made">
   <div class="why">
     <h2>Written in Blood. Literally.</h2>
     <p><a href="https://blood-lang.org/">Blood</a> is a programming language. The rules, the bots, every soldier's pose, the arena, the heads-up display and all the sound effects are Blood, compiled to one WebAssembly file.</p>
-    <p>There are no model, texture or audio files in the game. It works everything out as it goes.</p>
+    <p>There are no model, texture or audio files in the game. It works everything out as it goes: the concrete, the skin, and the light, which it photographs in the arena before you walk in.</p>
     <p>WebGPU does the drawing with shaders written in WGSL. A little JavaScript carries your controller in and the picture out.</p>
     <dl>
-      <div><dt>The whole game module</dt><dd>314 KB</dd></div>
-      <div><dt>Lines of Blood</dt><dd>3,846</dd></div>
+      <div><dt>The whole game module</dt><dd>335 KB</dd></div>
+      <div><dt>Lines of Blood</dt><dd>4,224</dd></div>
       <div><dt>Libraries used</dt><dd>None</dd></div>
     </dl>
     <p><a href="https://github.com/nearbycoder/blood-of-duty">Read the source on GitHub</a></p>
@@ -129,10 +151,11 @@
         }
     }
 }</code></pre>
+    <div class="run"><button type="button" id="run">Run it</button><label>Time <input type="range" id="time" min="0" max="1" step="0.002" value="0"></label></div>
   </figure>
 </section>
 
-<section class="ward">
+<section class="ward" data-scene="ward">
   <img class="scene" src="assets/ward.webp" width="1600" height="900" loading="lazy" alt="The arena during blood rain: a tank of blood on a tiled plinth, ringed by sandbags and bodies">
   <div class="label">
     <h2>Ward 9 needs donors</h2>
@@ -147,6 +170,7 @@
   <p>Blood of Duty is an independent project. It is not affiliated with or endorsed by Activision or the makers of Call of Duty, and uses none of their work.</p>
   <p><a href="https://github.com/nearbycoder/blood-of-duty">GitHub</a> <a href="https://blood-lang.org/">Blood</a> <a href="https://t3.codes">Created in T3 Code</a> <a href="assets/archivo-LICENSE.txt">Font licence</a></p>
 </footer>
+<button type="button" class="sound" id="sound" aria-pressed="false" hidden>Sound off</button>
 <script type="module" src="site.js"></script>
 </body>
 </html>

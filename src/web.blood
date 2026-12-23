@@ -17,6 +17,8 @@ pub struct Session {
     photo: Option<Camera>
     /// Hides the display but keeps your own view.
     clean: bool
+    /// A gun held up to the camera by the front page.
+    rack: Option<Display>
     /// Playing with a controller (1 with lettered buttons, 2 with shapes), who the aim assist is helping with, and where they were.
     pad: u64
     mark: u64
@@ -52,7 +54,7 @@ pub fn Session.new(seed: u64) -> Session {
     // Let the opening battle get going before anyone sees it.
     for _i in 0..240 { game.step(Intent {}, 1.0 / 60.0) }
     game.noises.clear()
-    Session { game, scene, uniforms: [], cues: [], scratch: [], fov: 1.1, grave: v3(0.0, 2.0, 0.0), photo: .None, clean: false, pad: 0, mark: MEN, mark_yaw: 0.0, mark_pitch: 0.0 }
+    Session { game, scene, uniforms: [], cues: [], scratch: [], fov: 1.1, grave: v3(0.0, 2.0, 0.0), photo: .None, clean: false, rack: .None, pad: 0, mark: MEN, mark_yaw: 0.0, mark_pitch: 0.0 }
 }
 
 pub fn Session.start(mut s: Session) {
@@ -89,6 +91,7 @@ pub fn Session.frame(mut s: Session, input: [f32]) {
     let cam = s.photo ?? live
     let mine = s.game.phase == .Play && s.photo.is_none()
     s.scene.frame(s.game, cam, mine)
+    s.present()
     if s.photo.is_none() && !s.clean { s.scene.display(s.game, cam, w, h, s.pad) }
     s.fill_uniforms(cam, w, h, input[IN_PX])
     s.fill_cues(cam)
@@ -341,6 +344,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = bod_read(h, 0, mut one)
         let _ = bod_fact(h, 0)
         let _ = bod_font(h, one)
+        let _ = bod_show(h, 0, one)
     }
     77
 }

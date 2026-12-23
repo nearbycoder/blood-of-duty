@@ -1,9 +1,9 @@
 // Titles made of blood. The letters of a heading become a distance field; a small shader fills it
 // with liquid, lights it, and lets it run. The heading itself stays in the page, unseen, for
 // screen readers, layout and browsers without WebGPU.
-const DRIPS = 26;
+const DRIPS = 26, HOLES = 14;
 const code = /* wgsl */`
-struct U { size: vec4f, time: vec4f, drips: array<vec4f, ${DRIPS * 2}> } // size: css px w, h, em, spread; time: now, age
+struct U { size: vec4f, time: vec4f, drips: array<vec4f, ${DRIPS * 2}>, holes: array<vec4f, ${HOLES}> } // size: css px w, h, em, spread; time: now, age
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var field: texture_2d<f32>;
 @group(0) @binding(2) var lin: sampler;
@@ -22,6 +22,10 @@ fn inside(p: vec2f) -> f32 {
     let y = clamp(p.y, a.y, a.y + a.z); let k = (y - a.y) / max(a.z, 1.); let bulb = smoothstep(a.z - a.w * 4., a.z, y - a.y);
     let r = a.w * mix(mix(1.15, .50, smoothstep(0., .3, k)), 1., bulb); let e = r - length(vec2f(p.x - a.x, (p.y - y) * .85));
     let s = em * .030; let m = max(s - abs(d - e), 0.) / s; d = max(d, e) + m * m * s * .25;
+  }
+  for (var i = 0; i < ${HOLES}; i++) { // shot clean through, and closing up again
+    let a = u.holes[i]; if (a.z <= 0.) { continue; } let v = p - a.xy; let l = length(v); if (l > a.z * 3.) { continue; }
+    let w = v / max(l, .01); d = min(d, l - a.z * (.72 + .62 * noise(w * 2.3 + a.w)));
   }
   return d;
 }
@@ -71,9 +75,10 @@ export class Ooze {
     const format = navigator.gpu.getPreferredCanvasFormat(), module = device.createShaderModule({ code });
     this.ctx.configure({ device, format, alphaMode: 'premultiplied' });
     this.pipe = device.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format }] } });
-    this.uni = device.createBuffer({ size: 32 + DRIPS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.uni = device.createBuffer({ size: 32 + DRIPS * 32 + HOLES * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.lin = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-    this.data = new Float32Array(8 + DRIPS * 8);
+    this.data = new Float32Array(8 + DRIPS * 8 + HOLES * 4);
+    this.holes = [];
     host.style.position = 'relative';
     this.see = new ResizeObserver(() => this.soak());
     this.see.observe(host);
@@ -82,6 +87,20 @@ export class Ooze {
   drain() { this.see.disconnect(); this.canvas.remove(); this.host.classList.remove('bled'); this.group = null; }
   /** Changes the words and pours them again. */
   say(text) { if (text !== this.host.textContent.trim()) this.host.textContent = text; this.born = performance.now(); this.soak(); }
+
+  /** Puts a hole through the blood at a point in the window. Returns false if there is only air there. */
+  shoot(x, y, size = 1) {
+    if (!this.ink) return false;
+    const box = this.canvas.getBoundingClientRect(), em = this.data[2], px = x - box.left, py = y - box.top, { W, H, s, on } = this.ink;
+    const c = Math.round(px * s), r = Math.round(py * s);
+    if (c < 0 || r < 0 || c >= W || r >= H || !on(r * W + c)) return false;
+    this.holes.push({ x: px, y: py, r: em * 0.05 * size * (0.8 + 0.5 * Math.random()), born: performance.now(), seed: Math.random() * 90 });
+    if (this.holes.length > HOLES) this.holes.shift();
+    // And it runs from the wound.
+    const age = (performance.now() - this.born) / 1000;
+    this.drips[Math.floor(Math.random() * this.drips.length)] = { x: px, y: py + em * 0.04, r: em * 0.02, max: em * (0.2 + 0.3 * Math.random()), span: 2.4, off: 0, from: age - 0.5 };
+    return true;
+  }
 
   /** Rebuilds the distance field from where the browser put each word. */
   soak() {
@@ -102,6 +121,7 @@ export class Ooze {
       c.save(); c.translate(r.left - box.left + pad, base); c.scale(r.width / f.width, 1); c.fillText(t, 0, 0); c.restore();
     }
     const img = c.getImageData(0, 0, W, H).data, on = (i) => img[i * 4 + 3] > 127;
+    this.ink = { W, H, s, on };
     const into = distances(on, W, H), out = distances((i) => !on(i), W, H), data = new Uint16Array(W * H);
     for (let i = 0; i < data.length; i++) {
       const a = img[i * 4 + 3], edge = a > 2 && a < 253 ? (a / 255 - 0.5) : null;
@@ -133,11 +153,16 @@ export class Ooze {
     this.still = this.key;
     const u = this.data, age = this.calm ? 30 : (now - this.born) / 1000, em = u[2]; u[4] = this.calm ? 0 : now / 1000; u[5] = age; u.fill(0, 8);
     this.drips.forEach((p, i) => {
-      const t = Math.max(0, age - 0.5) / p.span - p.off * 0.35, k = this.calm ? 0.8 : t < 0 ? 0 : t % 1.25;
+      const t = Math.max(0, age - 0.5 - (p.from ?? 0)) / p.span - p.off * 0.35, k = this.calm ? 0.8 : t < 0 ? 0 : t % 1.25;
       if (k <= 0) return;
       const grow = Math.min(1, k) ** 0.65, back = k > 1 ? 1 - 0.55 * Math.sin((k - 1) / 0.25 * Math.PI / 2) : 1;
       u.set([p.x, p.y, p.max * (t >= 1.25 && !this.calm ? 0.45 + 0.55 * grow : grow) * back, p.r * (0.7 + 0.45 * Math.min(1, k))], 8 + i * 8);
       if (k > 1) { const f = (k - 1) * p.span; u.set([p.x, p.y + p.max + 900 * f * f, em * 0.02, p.r * 0.95], 12 + i * 8); } // one lets go
+    });
+    this.holes = this.holes.filter((q) => now - q.born < 6000);
+    this.holes.forEach((q, i) => {
+      const t = (now - q.born) / 1000, open = Math.min(1, t / 0.05), shut = Math.max(0, (t - 0.7) / 5.3);
+      u.set([q.x, q.y, q.r * open * (1 - shut * shut * (3 - 2 * shut)), q.seed], 8 + DRIPS * 8 + i * 4);
     });
     this.device.queue.writeBuffer(this.uni, 0, u);
     const enc = this.device.createCommandEncoder(), pass = enc.beginRenderPass({ colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });

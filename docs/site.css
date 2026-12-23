@@ -79,11 +79,15 @@ h1.bled { color: transparent; }
 .bags figure img { width: 100%; height: auto; border-radius: 16px; }
 .slap { margin-top: clamp(30px, 5vw, 64px); }
 .bags ul { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 28px clamp(24px, 4vw, 60px); margin: 32px 0 clamp(56px, 8vw, 110px); }
-.bags li p, .rain p { margin-top: 8px; max-width: 27em; text-wrap: pretty; }
-.rain { display: grid; grid-template-columns: minmax(220px, 1fr) 2.4fr; gap: clamp(24px, 4vw, 60px); align-items: end; }
-.rain figcaption { order: -1; }
-.rain h3 { font-size: clamp(28px, 3vw, 40px); }
-.rain p + h3 { margin-top: 28px; }
+.bags li p { margin-top: 8px; max-width: 27em; text-wrap: pretty; }
+
+/* The weather */
+.rain { position: relative; min-height: 100svh; display: grid; align-items: end; padding: clamp(28px, 5vw, 84px); padding-top: 46svh; color: var(--bone); background: var(--dark); overflow: hidden; }
+.rain::after { content: ''; position: absolute; inset: 0; background: linear-gradient(0deg, rgb(8 1 2 / .9), rgb(8 1 2 / .35) 50%, transparent 74%); }
+.rain .pin > div { position: relative; z-index: 1; }
+.rain h2 { font-size: clamp(64px, 15vw, 260px); }
+.rain p { margin-top: 10px; max-width: 30em; font-size: 20px; text-wrap: pretty; }
+.rain h3 { margin-top: 26px; font-size: clamp(26px, 2.6vw, 36px); }
 
 /* Made in Blood */
 .made { background: var(--dark); color: var(--stock); padding: clamp(64px, 10vw, 140px) var(--gap); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 48px clamp(32px, 6vw, 96px); align-items: end; }
@@ -97,6 +101,14 @@ h1.bled { color: transparent; }
 pre { overflow-x: auto; font: 500 14.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 pre b { color: #ffc9bd; font-weight: 700; }
 pre i { color: #ffd9d0; }
+
+/* Things that only make sense while the page is alive */
+.pin { display: contents; }
+.hint, .run, .call { display: none; }
+.sound { position: fixed; right: 18px; bottom: 18px; z-index: 30; font: 800 15px/1 Archivo, sans-serif; color: var(--bone); background: rgb(11 3 4 / .78); border: 0; border-radius: 8px; padding: 13px 16px; cursor: pointer; }
+.sound:hover { background: var(--blood); }
+.letter { display: inline-block; white-space: pre; }
+.word { display: inline-block; white-space: nowrap; }
 
 /* The ward */
 .ward { position: relative; min-height: 100svh; display: grid; align-items: end; justify-items: end; padding: var(--gap); padding-top: 38svh; overflow: hidden; }
@@ -115,8 +127,103 @@ footer p:last-child { display: flex; flex-wrap: wrap; gap: 8px 22px; }
   .shots { height: 62vw; min-height: 300px; }
   .rack { position: relative; left: auto; bottom: auto; width: auto; margin: -28px var(--gap) 0; }
   .guns { padding-bottom: 56px; }
-  .bags ul, .gore ul, .rain, .made { grid-template-columns: minmax(0, 1fr); }
-  .rain figcaption { order: 0; }
+  .bags ul, .gore ul, .made { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 480px) { h1 { font-size: 26vw; } .play { font-size: 19px; padding-inline: 22px; white-space: nowrap; } pre { font-size: 12.5px; } }
+
+/* Live: one canvas behind the page, and sections that hold still while you play with them.
+   `alive` goes on at once so nothing jumps; `ready` when there is a picture to show. */
+.alive body, .alive main { background: none; }
+.alive { background: var(--dark); }
+.stage { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: -1; opacity: 0; transition: opacity .8s; }
+.ready .stage { opacity: 1; }
+.alive [data-scene] { background: none; overflow: visible; padding: 0; display: block; }
+.alive [data-scene]::after { display: none; }
+.alive .pin { display: block; position: sticky; top: 0; height: 100vh; overflow: hidden; }
+.alive .pin::after { content: ''; position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+.alive .scene, .alive .squad img, .alive .shots { transition: opacity .8s; }
+.ready .scene, .ready .squad img, .ready .shots { opacity: 0; }
+.alive .hint { display: block; font-weight: 750; font-size: 17px; }
+.alive [data-scene] { cursor: none; }
+.alive [data-scene] :is(a, button, label, input, pre, kbd) { cursor: pointer; }
+.alive :is(.squads, .guns, .gore, .rain, .hero) p { user-select: none; -webkit-user-select: none; }
+.alive :is(h1, .squads h2, .gore h2, .gore h3, .rain h2, .bags h2) { user-select: none; -webkit-user-select: none; }
+
+.sight { position: fixed; left: 0; top: 0; z-index: 25; width: 44px; height: 44px; margin: -22px 0 0 -22px; pointer-events: none; opacity: 0; color: #fff; transition: opacity .15s; }
+.sight.on { opacity: 1; }
+.sight i { position: absolute; background: currentColor; box-shadow: 0 0 0 1px rgb(0 0 0 / .5); transition: transform .07s; }
+.sight i:nth-child(1) { left: 21px; top: 3px; width: 2px; height: 11px; } .sight i:nth-child(2) { left: 21px; bottom: 3px; width: 2px; height: 11px; }
+.sight i:nth-child(3) { top: 21px; left: 3px; width: 11px; height: 2px; } .sight i:nth-child(4) { top: 21px; right: 3px; width: 11px; height: 2px; }
+.sight.kick i:nth-child(1) { transform: translateY(-8px); } .sight.kick i:nth-child(2) { transform: translateY(8px); } .sight.kick i:nth-child(3) { transform: translateX(-8px); } .sight.kick i:nth-child(4) { transform: translateX(8px); }
+.sight.hit { color: #ff3b30; } .sight.hit i { transform: scale(1.25) rotate(0); }
+.curtain { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 20; pointer-events: none; }
+
+.alive .hero { height: 160vh; }
+.alive .hero .pin { display: flex; align-items: flex-end; padding: clamp(16px, 5vw, 84px); }
+.alive .hero .pin::after { background: linear-gradient(75deg, rgb(8 1 2 / .72), rgb(8 1 2 / .30) 42%, transparent 66%), linear-gradient(0deg, rgb(8 1 2 / .5), transparent 40%); }
+.alive .live { font-size: 19px; }
+
+.alive .squads { height: 240vh; }
+.alive .squads .pin { display: flex; }
+.alive .squad:hover { flex: 1; }
+.alive .squad div { padding-bottom: 74px; }
+.alive .squad h2 { font-size: clamp(52px, 10.5vw, 190px); transform-origin: 0 100%; transition: none; }
+.alive .venous { text-align: right; }
+.alive .squad p { max-width: none; }
+.alive .arterial div { background: linear-gradient(transparent, rgb(74 2 6 / .78) 88%); }
+.alive .venous div { background: linear-gradient(transparent, rgb(20 27 36 / .78) 88%); }
+.alive .squads .hint { position: absolute; z-index: 2; left: 0; right: 0; bottom: 26px; text-align: center; color: #fff; }
+
+.alive .guns { height: 380vh; }
+.alive .rack .hint { margin-top: 16px; color: var(--blood); }
+
+.alive .gore { height: 640vh; }
+.alive .gore .pin::after { background: linear-gradient(0deg, rgb(8 1 2 / .78), transparent 52%); }
+.alive .gore .pin > div { position: absolute; inset: 0; z-index: 1; }
+.alive #gore-h { position: absolute; left: var(--gap); top: 34px; font-size: clamp(26px, 2.6vw, 40px); }
+.alive .gore ul { display: block; margin: 0; }
+.alive .gore li { position: absolute; left: var(--gap); right: var(--gap); bottom: 88px; visibility: hidden; }
+.alive .gore li.on { visibility: visible; }
+.alive .gore li h3 { display: block; font-size: clamp(70px, 15.5vw, 300px); font-weight: 900; font-stretch: 62%; line-height: .82; text-transform: uppercase; letter-spacing: -.012em; color: var(--bone); }
+.alive .gore li p { position: relative; z-index: 2; font-size: 22px; max-width: none; margin-top: 20px; text-shadow: 0 1px 10px #000; }
+.alive .gore .hint { position: absolute; right: var(--gap); top: 40px; }
+.letter { will-change: transform; }
+
+.alive .bags { position: relative; cursor: none; overflow: clip; touch-action: pan-y; }
+.alive .bags > * { position: relative; }
+.alive .bags > :not(.film) { z-index: 2; }
+.alive .bags .slap { z-index: 0; }
+.film { position: absolute !important; inset: 0; z-index: 1; pointer-events: none; }
+.film canvas { position: sticky; top: 0; width: 100%; height: 100vh; }
+.alive .bags button { cursor: pointer; font: 800 17px/1 Archivo, sans-serif; color: #fff; background: var(--blood); border: 0; border-radius: 8px; padding: 13px 18px; margin-left: 12px; }
+.sack { position: fixed; left: 0; top: 0; z-index: 26; width: 74px; pointer-events: none; opacity: 0; transition: opacity .15s; }
+.sack.on { opacity: 1; }
+.alive .bags h2 .letter { transition: transform .5s cubic-bezier(.2, 1.5, .4, 1), opacity .1s; transition-delay: calc(var(--i) * 26ms); }
+.alive .bags h2.away .letter { transform: translateY(-120vh) rotate(calc(var(--i) * 7deg - 80deg)); opacity: 0; transition: none; }
+
+.alive .rain { height: 300vh; }
+.alive .rain .pin { display: flex; align-items: flex-end; padding: var(--gap); }
+.alive .rain .pin::after { background: linear-gradient(0deg, rgb(8 1 2 / .72), transparent 66%); }
+.alive .call { display: inline-block; margin-top: 18px; font: 800 20px/1 Archivo, sans-serif; color: #fff; background: var(--blood); border: 0; border-radius: 9px; padding: 18px 24px; }
+.alive .call:hover, .alive .bags button:hover, .run button:hover { background: #d40a16; }
+
+.alive .made { padding: 26vh var(--gap) 90vh; }
+.alive .why { background: rgb(11 3 4 / .84); border-radius: 16px; padding: clamp(24px, 3vw, 44px); width: min(600px, 46vw); }
+.alive .code { width: min(690px, 52vw); margin-top: 46vh; }
+.alive .code { background: rgb(150 4 12 / .90); }
+.alive .code code { display: block; }
+.alive .code .line { display: block; margin: 0 -12px; padding: 0 12px; border-radius: 4px; }
+.alive .code .line.on { background: #fff; color: var(--blood); } .alive .code .line.on :is(b, i) { color: inherit; }
+.alive .run { display: flex; align-items: center; gap: 22px; margin-top: 22px; font-weight: 700; }
+.run button { font: 800 18px/1 Archivo, sans-serif; color: var(--blood); background: #fff; border: 0; border-radius: 8px; padding: 15px 22px; cursor: pointer; }
+.run button:hover { color: #fff; }
+.run label { flex: 1; display: flex; align-items: center; gap: 12px; } .run input { flex: 1; accent-color: #fff; min-width: 0; }
+
+.alive .ward { min-height: 150vh; display: grid; padding: var(--gap); }
+.alive .ward .label { position: sticky; bottom: var(--gap); }
+.alive footer { position: relative; }
+.pour * { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { *, h1 { animation: none !important; transition: none !important; } }
+
+/* The still page: keep the soldier clear of the title. */
+@media (min-width: 900px) { :root:not(.alive) .hero .scene { transform: scale(1.25) translateX(9.9%); } }

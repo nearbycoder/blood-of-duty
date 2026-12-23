@@ -108,8 +108,8 @@ fn Game.shatter(mut g: Game, hip: V3, b: Basis, parts: u64, push: V3, team: u64)
         g.fling(b.at(hip, 0.0, 0.34, 0.0), b, push.scale(0.7).add(v3(0.0, 4.0, 0.0)), CHEST | GUTS, team)
         g.fling(hip, b, push.scale(0.4).add(v3(0.0, 2.5, 0.0)), HIPS | GUTS, team)
     } else if left & (CHEST | HIPS) != 0 { g.fling(b.at(hip, 0.0, 0.2, 0.0), b, push.scale(0.6).add(v3(0.0, 3.0, 0.0)), left | GUTS, team) }
-    for part in [Part.Gut, .Gut, .Gut, .Heart, .Eye, .Eye, .Bone, .Bone, .Shard, .Shard, .Hand] {
-        let size: f32 = match part { .Gut => g.rng.range(0.16, 0.30), .Heart => 0.075, .Eye => 0.018, .Bone => g.rng.range(0.07, 0.14), .Shard => g.rng.range(0.03, 0.06), .Hand => 0.085, .Chunk => 0.06 }
+    for part in [Part.Gut, .Gut, .Gut, .Heart, .Eye, .Eye, .Bone, .Bone, .Shard, .Shard, .Hand, .Skin, .Skin, .Skin, .Skin] {
+        let size: f32 = match part { .Gut => g.rng.range(0.16, 0.30), .Heart => 0.075, .Eye => 0.018, .Bone => g.rng.range(0.07, 0.14), .Shard => g.rng.range(0.03, 0.06), .Hand => 0.085, .Chunk => 0.06, .Skin => g.rng.range(0.08, 0.17) }
         g.toss_gib(b.at(hip, 0.0, 0.25, 0.0).mad(g.rng.dir(), 0.2), g.rng.dir().scale(g.rng.range(1.5, 5.0)).add(push.scale(0.6)).add(v3(0.0, 3.5, 0.0)), part, size, team)
     }
 }
@@ -201,7 +201,13 @@ fn Game.step_carnage(mut g: Game, dt: f32) {
     for m in 0..MEN {
         // A living soldier short of an arm.
         let o = g.men[m]
-        if o.alive && o.spurt > 0.0 {
+        if !o.alive { continue }
+        // Holes in skin do not stay small.
+        for k in 0..o.tears.len() {
+            let t = o.tears[k]
+            if t.z > 0.0 { g.men[m].tears[k].z += (0.064 + 0.052 * std.f32.abs(sinf(t.y * 7.0 + t.x)) - t.z) * ease(2.2, dt) }
+        }
+        if o.spurt > 0.0 {
             g.men[m].spurt = o.spurt - dt
             let b = Basis.look(o.yaw, 0.0)
             if g.rng.unit() < dt * 40.0 { g.pump(b.at(o.chest(), -0.24, 0.10, 0.0), b.r.scale(-1.0).add(v3(0.0, 0.3, 0.0)), g.time, o.team) }

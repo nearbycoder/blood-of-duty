@@ -53,6 +53,10 @@ pub struct Man {
     pub lost: u64 = 0
     pub spurt: f32 = 0.0
     pub scalped: bool = false
+    /// Where the skin has been shot open. `x` is the zone (see `Game.tear`) plus how far along it,
+    /// `y` the angle round it from the front, and `z` how wide the hole is so far.
+    pub tears: [V3; 8] = [V3 { x: 0.0, y: 0.0, z: 0.0 }; 8]
+    pub torn: u64 = 0
     // Bot memory.
     foe: u64 = MEN
     seen: f32 = 0.0
@@ -85,7 +89,7 @@ pub struct Intent {
 pub struct Shot { pub pos: V3, pub vel: V3, pub ammo: Ammo, pub owner: u64, pub team: u64, pub life: f32, pub bounces: u64, pub spin: f32, pub cause: Cause }
 
 @derive(Copy, Eq)
-pub enum Part { Bone, Eye, Chunk, Hand, Heart, Gut, Shard }
+pub enum Part { Bone, Eye, Chunk, Hand, Heart, Gut, Shard, Skin }
 
 @derive(Copy)
 pub struct Gib { pub pos: V3, pub vel: V3, pub part: Part, pub size: f32, pub life: f32, pub spin: f32, pub axis: V3, pub team: u64, pub wet: bool, pub still: bool }
@@ -158,6 +162,11 @@ pub struct Game {
     rain_wait: f32
     rain_at: V3
     rain_by: u64
+    /// The front page's doing: who has been posted where, the weather it asked for and over what spot, and how many it has shot.
+    pub posts: Vec<Post>
+    pub sky: Option<f32>
+    pub under: V3
+    pub tally: u64
 }
 
 pub fn Game.new(seed: u64) -> Game {
@@ -198,6 +207,10 @@ pub fn Game.new(seed: u64) -> Game {
         rain_wait: 0.0,
         rain_at: v3(0.0, 0.0, 0.0),
         rain_by: 0,
+        posts: Vec.filled(MEN, Post {}),
+        sky: .None,
+        under: v3(0.0, 0.0, 0.0),
+        tally: 0,
     }
     g.reset()
     g
@@ -310,6 +323,10 @@ pub fn Game.step(mut g: Game, you: Intent, dt: f32) {
         }
     }
     for i in 0..MEN {
+        if g.posts[i].on {
+            g.stand(i, dt)
+            continue
+        }
         if !g.men[i].alive {
             g.men[i].respawn -= dt
             if g.men[i].respawn <= 0.0 { g.spawn(i) }
@@ -331,7 +348,7 @@ pub fn Game.step(mut g: Game, you: Intent, dt: f32) {
 }
 
 /// Every so often the rain turns to blood.
-fn Game.step_weather(mut g: Game, dt: f32) {
+fn Game.turn_weather(mut g: Game, dt: f32) {
     g.weather -= dt
     if g.weather <= 0.0 {
         g.pouring = !g.pouring
@@ -340,9 +357,19 @@ fn Game.step_weather(mut g: Game, dt: f32) {
     }
     g.storm = if g.pouring { minf(g.storm + dt * 0.30, 1.0) } else { maxf(g.storm - dt * 0.22, 0.0) }
     g.soak = if g.pouring { minf(g.soak + dt * 0.075 * g.storm, 1.0) } else { maxf(g.soak - dt * 0.018, 0.0) }
+}
+
+/// Red rain, on schedule or to order, and what falls out of it.
+fn Game.step_weather(mut g: Game, dt: f32) {
+    if g.sky is .Some(want) {
+        g.weather = 30.0
+        g.pouring = false
+        g.storm += clampf(want - g.storm, -dt * 1.6, dt * 1.6)
+        g.soak += clampf(want - g.soak, -dt * 0.9, dt * 0.45)
+    } else { g.turn_weather(dt) }
     if g.storm < 0.05 { return }
     // The streaks are the shader's; these are the fat drops that land and stay.
-    let near = g.men[0].pos
+    let near = if g.sky.is_some() { g.under } else { g.men[0].pos }
     let n = (g.storm * 150.0 * dt + g.rng.unit()).to_u64()
     for _i in 0..n {
         if g.drops.len() + 300 > MAX_DROPS { return }
@@ -515,9 +542,31 @@ fn Game.land_slap(mut g: Game, i: u64) {
             g.spill(o.chest(), v.f.scale(5.0), 22, m.team)
             g.mist(o.eye(), v.f.scale(2.0), 5, 0.45, m.team)
             if i == 0 { g.thump = 1.0 }
+            g.tear(j, o.eye().mad(v.f, -0.1), true, v.f)
             g.wound(j, 75.0, i, .Slap, v.f)
         }
     }
+}
+
+/// Tears a hole in soldier `j`'s skin where something went in at `at`, and throws off what came away.
+/// Zones: 0 head, 1 belly, 2 neck, 3 and 4 left arm above and below the elbow, 5 and 6 right arm,
+/// 7 and 8 left leg above and below the knee, 9 and 10 right leg.
+fn Game.tear(mut g: Game, j: u64, at: V3, head: bool, dir: V3) {
+    let o = g.men[j]
+    if !o.alive || o.shield > 0.0 { return }
+    let b = Basis.look(o.yaw, 0.0)
+    let d = at.sub(o.pos)
+    let right = d.dot(b.r) > 0.0
+    let high = d.y / maxf(o.height(), 0.5)
+    let u = g.rng.unit()
+    let zone: f32 = if head { 0.0 }
+        else if high < 0.48 { (if high > 0.26 { 7.0 } else { 8.0 }) + (if right { 2.0 } else { 0.0 }) }
+        else if u < 0.30 { 1.0 } else if u < 0.45 { 2.0 }
+        else { (if u < 0.66 { 3.0 } else { 4.0 }) + (if right { 2.0 } else { 0.0 }) }
+    let turn = std.f32.atan2(-dir.dot(b.r), -dir.dot(b.f)) + g.rng.range(-0.7, 0.7)
+    g.men[j].tears[o.torn % 8] = v3(zone + g.rng.range(0.15, 0.85), turn, 0.022)
+    g.men[j].torn = o.torn + 1
+    for _i in 0..2 { g.toss_gib(at, dir.scale(-1.2).add(g.rng.dir().scale(1.8)).add(v3(0.0, 1.8, 0.0)), .Skin, g.rng.range(0.025, 0.055), o.team) }
 }
 
 /// Takes blood out of soldier `j`. Empty soldiers burst.
@@ -550,6 +599,10 @@ pub fn Game.wound(mut g: Game, j: u64, damage: f32, by: u64, cause: Cause, dir: 
         g.marker_kill = dead
         g.say_near(if dead { .Kill } else { .Tick }, 0.6)
     }
+    if by == MEN {
+        g.marker = if dead { 0.4 } else { 0.18 }
+        if dead { g.tally += 1 }
+    }
     if dead { g.burst(j, by, cause, dir) }
 }
 
@@ -580,11 +633,12 @@ fn Game.burst(mut g: Game, j: u64, by: u64, cause: Cause, dir: V3) {
     g.spill(c, dir.scale(4.0).add(v3(0.0, 2.2, 0.0)), 150, o.team)
     g.mist(c, dir.scale(2.2), 13, 0.70, o.team)
     g.carve(o, cause, dir)
-    for part in [Part.Chunk, .Chunk, .Chunk, .Chunk, .Chunk, .Chunk, .Bone, .Shard] {
+    for part in [Part.Chunk, .Chunk, .Chunk, .Chunk, .Chunk, .Chunk, .Bone, .Shard, .Skin, .Skin, .Skin, .Skin, .Skin] {
         let push = g.rng.dir().scale(g.rng.range(1.5, 6.0)).add(dir.scale(g.rng.range(1.0, 6.0)))
         let size: f32 = match part {
             .Bone => g.rng.range(0.05, 0.11),
             .Shard => g.rng.range(0.02, 0.05),
+            .Skin => g.rng.range(0.05, 0.13),
             _ => g.rng.range(0.025, 0.075),
         }
         g.toss_gib(c.add(g.rng.dir().scale(0.35)), push.add(v3(0.0, 4.0, 0.0)), part, size, o.team)
@@ -690,6 +744,7 @@ fn Game.explode(mut g: Game, pos: V3, size: f32, damage: f32, by: u64, team: u64
             let away = o.chest().sub(pos).norm()
             let hit = damage * (1.0 - 0.75 * d / size) * (if j == by { 0.4 } else { 1.0 })
             g.men[j].vel = o.vel.mad(away, 6.0 * (1.0 - d / size)).add(v3(0.0, 2.0, 0.0))
+            for _i in 0..3 { g.tear(j, o.pos.add(v3(0.0, o.height() * g.rng.range(0.1, 0.9), 0.0)).mad(away, -0.3).mad(g.rng.dir(), 0.2), g.rng.unit() < 0.25, away) }
             g.wound(j, hit, by, cause, away)
         }
     }
@@ -754,6 +809,7 @@ fn Game.step_shots(mut g: Game, dt: f32) {
                 g.mist(at, dir.scale(1.6), 3, if hit_head { 0.34 } else { 0.24 }, gore)
                 if g.rng.unit() < 0.35 { g.toss_gib(at, dir.scale(3.0).add(g.rng.dir().scale(1.5)).add(v3(0.0, 2.0, 0.0)), .Chunk, g.rng.range(0.012, 0.035), gore) }
                 g.men[hit_j].scalped = hit_head
+                g.tear(hit_j, at, hit_head, dir)
                 g.say(.Splat, at, 0.7)
                 // Blood carries through onto whatever stands behind.
                 let back = g.world.ray(at, dir, 5.0)
@@ -817,6 +873,7 @@ fn Game.step_gore(mut g: Game, dt: f32) {
         b.life -= dt
         if !b.still {
             b.vel.y -= 16.0 * dt
+            if b.part == .Skin { b.vel = b.vel.scale(1.0 - minf(3.0 * dt, 1.0)) } // it flaps down like wet paper
             b.spin += b.vel.len() * dt * 2.2
             let by = b.vel.scale(dt)
             let h = g.world.ray(b.pos, by, 1.0)
@@ -871,7 +928,7 @@ fn Game.step_rain(mut g: Game, dt: f32) {
     let a = g.rng.range(0.0, TAU)
     let r = 7.0 * std.f32.sqrt(g.rng.unit())
     let at = v3(g.rain_at.x + r * cosf(a), 26.0, g.rain_at.z + r * sinf(a))
-    g.shots.push(Shot { pos: at, vel: v3(0.0, -24.0, 0.0), ammo: .Bag, owner: g.rain_by, team: g.men[g.rain_by].team, life: 1.0, bounces: 2, spin: a, cause: .Rain })
+    g.shots.push(Shot { pos: at, vel: v3(0.0, -24.0, 0.0), ammo: .Bag, owner: g.rain_by, team: if g.rain_by < MEN { g.men[g.rain_by].team } else { VISITOR }, life: 1.0, bounces: 2, spin: a, cause: .Rain })
 }
 
 /// Throws blood on your visor if something burst within `reach` metres of your face.
