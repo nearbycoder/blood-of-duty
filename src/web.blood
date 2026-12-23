@@ -1,0 +1,285 @@
+/// The door to the browser. JavaScript holds a handle to a `Session`, feeds it input once a
+/// frame, and copies out flat arrays of floats: geometry, uniforms and sounds to play.
+namespace bloodofduty
+
+pub struct Session {
+    game: Game
+    scene: Scene
+    uniforms: Vec<f32>
+    /// Sounds to start this frame: number, pan, gain, pitch.
+    cues: Vec<f32>
+    /// The last mesh or sound asked for.
+    scratch: Vec<f32>
+    fov: f32
+    /// Where the camera hangs after you burst.
+    grave: V3
+    /// A fixed camera for screenshots; it hides the display.
+    photo: Option<Camera>
+    /// Hides the display but keeps your own view.
+    clean: bool
+}
+
+/// The order of the input floats. The JavaScript side has the same list.
+const IN_W: u64 = 0
+const IN_H: u64 = 1
+const IN_PX: u64 = 2
+const IN_AHEAD: u64 = 3
+const IN_SIDE: u64 = 4
+const IN_SPRINT: u64 = 5
+const IN_CROUCH: u64 = 6
+const IN_JUMP: u64 = 7
+const IN_FIRE: u64 = 8
+const IN_AIM: u64 = 9
+const IN_RELOAD: u64 = 10
+const IN_SLAP: u64 = 11
+const IN_TOSS: u64 = 12
+const IN_RAIN: u64 = 13
+const IN_PICK: u64 = 14
+const IN_TURN: u64 = 15
+const IN_TILT: u64 = 16
+const IN_DT: u64 = 17
+pub const INPUTS: u64 = 18
+
+pub fn Session.new(seed: u64) -> Session {
+    let game = Game.new(seed)
+    let scene = Scene.new(game.world)
+    // Let the opening battle get going before anyone sees it.
+    for _i in 0..240 { game.step(Intent {}, 1.0 / 60.0) }
+    game.noises.clear()
+    Session { game, scene, uniforms: [], cues: [], scratch: [], fov: 1.1, grave: v3(0.0, 2.0, 0.0), photo: .None, clean: false }
+}
+
+pub fn Session.start(mut s: Session) {
+    s.game.phase = .Play
+    s.game.reset()
+}
+
+/// Runs one frame: input, simulation, then everything the GPU needs.
+pub fn Session.frame(mut s: Session, input: [f32]) {
+    let dt = clampf(input[IN_DT], 0.0, 0.05)
+    let playing = s.game.phase == .Play
+    if playing && s.game.men[0].alive {
+        // Turning slows down with the zoom, so aiming feels the same through the sights.
+        let zoom = s.fov / 1.1
+        let m = s.game.men[0]
+        s.game.men[0].yaw = wrap_angle(m.yaw + input[IN_TURN] * zoom)
+        s.game.men[0].pitch = clampf(m.pitch + input[IN_TILT] * zoom, -1.45, 1.45)
+        s.grave = m.eye()
+    }
+    let want = Intent {
+        ahead: input[IN_AHEAD], side: input[IN_SIDE], sprint: input[IN_SPRINT] > 0.5, crouch: input[IN_CROUCH] > 0.5,
+        jump: input[IN_JUMP] > 0.5, fire: input[IN_FIRE] > 0.5, aim: input[IN_AIM] > 0.5, reload: input[IN_RELOAD] > 0.5,
+        slap: input[IN_SLAP] > 0.5, toss: input[IN_TOSS] > 0.5, rain: input[IN_RAIN] > 0.5,
+        pick: clampf(input[IN_PICK], 0.0, 3.0).to_u64(),
+    }
+    // Fixed-size bites keep fast projectiles honest when frames run long.
+    let steps = (dt * 90.0).to_u64() + 1
+    if dt > 0.0 { for _i in 0..steps { s.game.step(want, dt / steps.to_f32()) } }
+
+    let (w, h) = (maxf(input[IN_W], 1.0), maxf(input[IN_H], 1.0))
+    let live = s.camera(dt)
+    let cam = s.photo ?? live
+    let mine = s.game.phase == .Play && s.photo.is_none()
+    s.scene.frame(s.game, cam, mine)
+    if s.photo.is_none() && !s.clean { s.scene.display(s.game, w, h) }
+    s.fill_uniforms(cam, w, h, input[IN_PX])
+    s.fill_cues(cam)
+}
+
+fn Session.camera(mut s: Session, dt: f32) -> Camera {
+    let t = s.game.time
+    let m = s.game.men[0]
+    if s.game.phase != .Play {
+        // A slow orbit of the plaza.
+        let a = t * 0.07 + 0.6
+        let eye = v3(cosf(a) * 17.0, 5.4 + 1.4 * sinf(t * 0.13), sinf(a) * 14.5)
+        s.fov = 0.95
+        return Camera { pos: eye, b: Basis.along(v3(0.0, 1.6, 0.0).sub(eye)), fov: s.fov }
+    }
+    if !m.alive {
+        let k = clampf((3.0 - m.respawn) * 1.4, 0.0, 1.0)
+        let up = s.game.world.ray(s.grave, v3(0.0, 1.0, 0.0), 3.4)
+        let eye = v3(s.grave.x, s.grave.y + (up.t - 0.3) * k * (2.0 - k), s.grave.z)
+        s.fov = 1.1
+        return Camera { pos: eye, b: Basis.look(m.yaw, mix(m.pitch, -1.2, k)), fov: s.fov }
+    }
+    let speed = std.f32.sqrt(m.vel.x * m.vel.x + m.vel.z * m.vel.z)
+    let wide: f32 = if speed > 6.2 { 1.18 } else { 1.1 }
+    let goal = wide / mix(1.0, arm(m.arm).zoom, m.aim)
+    s.fov += (goal - s.fov) * ease(18.0, dt)
+    let j = s.game.shake * s.game.shake * 0.05
+    let b = Basis.look(m.yaw + j * sinf(t * 61.0), clampf(m.pitch + j * sinf(t * 47.0 + 1.0), -1.5, 1.5)).roll(j * sinf(t * 53.0))
+    let bob = if m.grounded { 0.022 * minf(speed / 5.0, 1.2) * sinf(m.stride * 2.0) * (1.0 - m.aim) } else { 0.0 }
+    Camera { pos: v3(m.eye().x, m.eye().y + bob, m.eye().z), b, fov: s.fov }
+}
+
+fn Session.fill_uniforms(mut s: Session, cam: Camera, w: f32, h: f32, px: f32) {
+    let g = s.game.phase
+    let me = s.game.men[0]
+    let tan = std.f32.sin(cam.fov * 0.5) / std.f32.cos(cam.fov * 0.5)
+    s.uniforms.clear()
+    put(mut s.uniforms, cam.pos, s.game.time)
+    put(mut s.uniforms, cam.b.r, tan * w / h)
+    put(mut s.uniforms, cam.b.u, tan)
+    put(mut s.uniforms, cam.b.f, 0.04)
+    put(mut s.uniforms, v3(0.52, 0.50, 0.38).norm(), 0.0)
+    let live = g == .Play && me.alive && s.photo.is_none()
+    put(mut s.uniforms, v3(px * w / h, px, if live { me.hurt * 0.8 } else { 0.0 }), if live { clampf(1.0 - me.hp / 45.0, 0.0, 1.0) } else { 0.0 })
+    // Up to four lights: bursts first, then muzzle flashes near the camera.
+    let spots: Vec<(V3, f32, V3, f32)> = []
+    for b in s.game.blasts {
+        if spots.len() < 4 { spots.push((b.pos.add(v3(0.0, 0.5, 0.0)), 1.0 - b.age * 2.0, v3(9.0, 1.6, 0.8), 11.0)) }
+    }
+    for m in s.game.men {
+        if spots.len() < 4 && m.flash > 0.0 && m.pos.dist(cam.pos) < 40.0 {
+            spots.push((m.view().at(m.eye(), 0.15, -0.05, 0.9), m.flash / 0.06, v3(5.0, 1.5, 0.7), 6.5))
+        }
+    }
+    for i in 0..4 { if i < spots.len() { put(mut s.uniforms, spots[i].0, spots[i].1) } else { put(mut s.uniforms, v3(0.0, -99.0, 0.0), 0.0) } }
+    for i in 0..4 { if i < spots.len() { put(mut s.uniforms, spots[i].2, spots[i].3) } else { put(mut s.uniforms, v3(0.0, 0.0, 0.0), 0.01) } }
+    let grey: f32 = if g == .Play && !me.alive && s.photo.is_none() { 0.7 } else { 0.0 }
+    put(mut s.uniforms, v3(grey, 0.0, w), h)
+}
+
+fn Session.fill_cues(mut s: Session, cam: Camera) {
+    s.cues.clear()
+    let r = Rng.new((s.game.time * 1000.0).to_u64())
+    for n in s.game.noises {
+        let gain = n.gain
+        let pan: f32 = 0.0
+        if !n.near {
+            let to = n.pos.sub(cam.pos)
+            let d = to.len()
+            gain = n.gain / (1.0 + d * d * 0.012)
+            if d > 0.6 { pan = clampf(to.dot(cam.b.r) / d, -1.0, 1.0) * 0.8 }
+        }
+        if gain < 0.02 { continue }
+        s.cues.push(n.sound.id().to_f32())
+        s.cues.push(pan)
+        s.cues.push(gain)
+        s.cues.push(r.range(0.92, 1.09))
+    }
+    s.game.noises.clear()
+}
+
+// ---- exports ---------------------------------------------------------------------------------
+
+@export("bod_open")
+pub fn bod_open(seed: u32) -> u64 { std.hot.box_new<Session>(Session.new(seed.to_u64())) }
+
+@export("bod_start")
+pub fn bod_start(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    s.start()
+    std.hot.box_put<Session>(handle, move s)
+    true
+}
+
+@export("bod_frame")
+pub fn bod_frame(handle: u64, input: [f32]) -> bool {
+    if input.len() < INPUTS { return false }
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    s.frame(input)
+    std.hot.box_put<Session>(handle, move s)
+    true
+}
+
+/// Photo mode: fixes the camera at a point with a yaw, pitch and vertical field of view, in
+/// radians. A field of view of 0 hands the camera back; below 0 it only hides the display.
+@export("bod_photo")
+pub fn bod_photo(handle: u64, x: f32, y: f32, z: f32, yaw: f32, pitch: f32, fov: f32) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    s.clean = fov < 0.0
+    s.photo = if fov > 0.0 { .Some(Camera { pos: v3(x, y, z), b: Basis.look(yaw, pitch), fov }) } else { .None }
+    std.hot.box_put<Session>(handle, move s)
+    true
+}
+
+/// Where soldier `i` stands: 0-2 position, 3 yaw, 4 whether alive, 5 weapon.
+@export("bod_man")
+pub fn bod_man(handle: u64, i: u32, k: u32) -> f32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0.0 }
+    let m = s.game.men[i.to_u64() % MEN]
+    let v: f32 = match k { 0 => m.pos.x, 1 => m.pos.y, 2 => m.pos.z, 3 => m.yaw, 4 => if m.alive { 1.0 } else { 0.0 }, _ => m.arm.to_f32() }
+    std.hot.box_put<Session>(handle, move s)
+    v
+}
+
+/// Builds mesh `k` into the scratch plane.
+@export("bod_mesh")
+pub fn bod_mesh(handle: u64, k: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    let all = meshes()
+    s.scratch.clear()
+    s.scratch.append_copy(all[k.to_u64()])
+    std.hot.box_put<Session>(handle, move s)
+    true
+}
+
+/// Synthesises sound `k` into the scratch plane.
+@export("bod_sound")
+pub fn bod_sound(handle: u64, k: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    s.scratch = synth(k.to_u64())
+    std.hot.box_put<Session>(handle, move s)
+    true
+}
+
+/// Planes 0-4 are prop instances by mesh, then soldiers, decals, HUD, uniforms, sound cues and
+/// scratch. Copies as much as fits and returns the plane's full length, so an empty `out` asks.
+@export("bod_read")
+pub fn bod_read(handle: u64, plane: u32, mut out: [f32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0 }
+    let n = match plane {
+        5 => copy_out(s.scene.men, mut out),
+        6 => copy_out(s.scene.decals, mut out),
+        7 => copy_out(s.scene.hud, mut out),
+        8 => copy_out(s.uniforms, mut out),
+        9 => copy_out(s.cues, mut out),
+        10 => copy_out(s.scratch, mut out),
+        _ => copy_out(s.scene.props[plane.to_u64() % MESHES], mut out),
+    }
+    std.hot.box_put<Session>(handle, move s)
+    n
+}
+
+fn copy_out(from: [f32], mut out: [f32]) -> u32 {
+    let n = if from.len() < out.len() { from.len() } else { out.len() }
+    for i in 0..n { out[i] = from[i] }
+    from.len().to_u32()
+}
+
+/// Match facts for the page: 0 phase (0 menu, 1 play, 2 over), 1 and 2 scores, 3 your kills,
+/// 4 your deaths, 5 your blood.
+@export("bod_fact")
+pub fn bod_fact(handle: u64, k: u32) -> f32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0.0 }
+    let v: f32 = match k {
+        0 => match s.game.phase { .Menu => 0.0, .Play => 1.0, .Over => 2.0 },
+        1 => s.game.score[0].to_f32(),
+        2 => s.game.score[1].to_f32(),
+        3 => s.game.men[0].kills.to_f32(),
+        4 => s.game.men[0].deaths.to_f32(),
+        _ => s.game.men[0].hp,
+    }
+    std.hot.box_put<Session>(handle, move s)
+    v
+}
+
+/// Keeps every export alive in the module; the build roots the library here.
+@export("bod_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 77 {
+        let h = bod_open(1)
+        let _ = bod_start(h)
+        let one: [f32; 1] = [0.0]
+        let _ = bod_frame(h, one)
+        let _ = bod_mesh(h, 0)
+        let _ = bod_photo(h, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        let _ = bod_man(h, 0, 0)
+        let _ = bod_sound(h, 0)
+        let _ = bod_read(h, 0, mut one)
+        let _ = bod_fact(h, 0)
+    }
+    77
+}

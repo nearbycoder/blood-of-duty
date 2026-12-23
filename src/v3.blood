@@ -1,0 +1,110 @@
+/// Small 3D vector maths. Blood has no operator overloading, so everything is a method.
+namespace bloodofduty
+
+pub const PI: f32 = 3.14159265
+pub const TAU: f32 = 6.2831853
+
+@derive(Copy)
+pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+
+@inline pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline pub fn V3.scale(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+/// `a + b * s`, the workhorse of every integrator here.
+@inline pub fn V3.mad(a: V3, b: V3, s: f32) -> V3 { v3(a.x + b.x * s, a.y + b.y * s, a.z + b.z * s) }
+@inline pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline pub fn V3.cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+@inline pub fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+@inline pub fn V3.dist(a: V3, b: V3) -> f32 { a.sub(b).len() }
+@inline pub fn V3.lerp(a: V3, b: V3, t: f32) -> V3 { a.mad(b.sub(a), t) }
+
+/// Unit vector along `a`, or straight up when `a` has no direction.
+pub fn V3.norm(a: V3) -> V3 {
+    let l = a.len()
+    if l < 0.000001 { v3(0.0, 1.0, 0.0) } else { a.scale(1.0 / l) }
+}
+
+@inline pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+@inline pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 { minf(maxf(x, lo), hi) }
+@inline pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline pub fn sinf(x: f32) -> f32 { std.f32.sin(x) }
+@inline pub fn cosf(x: f32) -> f32 { std.f32.cos(x) }
+
+/// Frame-rate independent approach factor: how far to move towards a target this step.
+@inline pub fn ease(rate: f32, dt: f32) -> f32 { 1.0 - std.f32.exp(-rate * dt) }
+
+/// Counts a timer down to zero.
+@inline pub fn tick(t: f32, dt: f32) -> f32 { maxf(t - dt, 0.0) }
+
+/// Wraps an angle to -PI..PI so turns take the short way round.
+pub fn wrap_angle(a: f32) -> f32 { a - TAU * std.f32.floor((a + PI) / TAU) }
+
+/// An orthonormal frame: right, up, forward.
+@derive(Copy)
+pub struct Basis { pub r: V3, pub u: V3, pub f: V3 }
+
+/// The view frame for a yaw (0 looks down -Z, positive turns right) and a pitch (positive is up).
+pub fn Basis.look(yaw: f32, pitch: f32) -> Basis {
+    let cp = cosf(pitch)
+    let f = v3(sinf(yaw) * cp, sinf(pitch), -cosf(yaw) * cp)
+    let r = v3(cosf(yaw), 0.0, sinf(yaw))
+    Basis { r, u: r.cross(f), f }
+}
+
+/// A frame whose forward axis is `dir`.
+pub fn Basis.along(dir: V3) -> Basis {
+    let f = dir.norm()
+    let hint = if std.f32.abs(f.y) > 0.95 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    let r = f.cross(hint).norm()
+    Basis { r, u: r.cross(f), f }
+}
+
+/// Rolls the frame about its forward axis.
+pub fn Basis.roll(b: Basis, a: f32) -> Basis {
+    let (c, s) = (cosf(a), sinf(a))
+    Basis { r: b.r.scale(c).mad(b.u, s), u: b.u.scale(c).mad(b.r, -s), f: b.f }
+}
+
+/// Tips the frame about its right axis (positive raises the nose).
+pub fn Basis.tip(b: Basis, a: f32) -> Basis {
+    let (c, s) = (cosf(a), sinf(a))
+    Basis { r: b.r, u: b.u.scale(c).mad(b.f, -s), f: b.f.scale(c).mad(b.u, s) }
+}
+
+/// The world point at local offset (x right, y up, z forward) from `o`.
+@inline pub fn Basis.at(b: Basis, o: V3, x: f32, y: f32, z: f32) -> V3 {
+    o.mad(b.r, x).mad(b.u, y).mad(b.f, z)
+}
+
+/// A small, fast, seedable random stream (xorshift64*), so tests and soak runs replay exactly.
+@derive(Copy)
+pub struct Rng { state: u64 }
+
+pub fn Rng.new(seed: u64) -> Rng { Rng { state: (seed ^ 0x9E3779B97F4A7C15) | 1 } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u64 {
+    let x = r.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    r.state = x
+    (x * 0x2545F4914F6CDD1D) >> 32
+}
+
+/// 0..1
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next() & 0xFFFFFF).to_f32() / 16777216.0 }
+pub fn Rng.range(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.unit() }
+pub fn Rng.below(mut r: Rng, n: u64) -> u64 { r.next() % n }
+
+/// A uniformly random direction.
+pub fn Rng.dir(mut r: Rng) -> V3 {
+    let z = r.range(-1.0, 1.0)
+    let a = r.range(0.0, TAU)
+    let s = std.f32.sqrt(maxf(1.0 - z * z, 0.0))
+    v3(s * cosf(a), z, s * sinf(a))
+}

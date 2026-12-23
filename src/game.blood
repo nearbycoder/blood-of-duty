@@ -1,0 +1,736 @@
+/// The simulation: soldiers, projectiles, gore and the match itself. It never touches the screen
+/// or the speakers; it leaves `Noise` events for the audio and plain data for the renderer.
+namespace bloodofduty
+
+pub const SQUAD: u64 = 5
+pub const MEN: u64 = 10
+pub const FULL: f32 = 100.0
+pub const RADIUS: f32 = 0.35
+pub const TALL: f32 = 1.8
+pub const LOW: f32 = 1.25
+const GRAVITY: f32 = 20.0
+pub const SCORE_TO_WIN: u64 = 60
+pub const MATCH_SECONDS: f32 = 480.0
+const MAX_DROPS: u64 = 900
+const MAX_GIBS: u64 = 160
+pub const MAX_DECALS: u64 = 700
+pub const RUSH_AT: u64 = 5
+
+@derive(Copy)
+pub struct Man {
+    pub pos: V3
+    pub vel: V3
+    pub yaw: f32
+    pub pitch: f32
+    pub team: u64
+    pub hp: f32 = FULL
+    pub alive: bool = true
+    pub respawn: f32 = 0.0
+    /// Spawn protection left, in seconds.
+    pub shield: f32 = 1.5
+    pub arm: u64 = 0
+    pub ammo: [u64; 3] = [32, 6, 3]
+    pub cool: f32 = 0.0
+    pub reload: f32 = 0.0
+    pub swap: f32 = 0.0
+    pub bags: u64 = 2
+    pub slap: f32 = 0.0
+    pub slap_hit: bool = true
+    pub toss: f32 = 0.0
+    pub flash: f32 = 0.0
+    pub hurt: f32 = 0.0
+    pub since_hit: f32 = 99.0
+    pub stride: f32 = 0.0
+    pub crouch: f32 = 0.0
+    pub grounded: bool = true
+    pub kick: f32 = 0.0
+    pub aim: f32 = 0.0
+    pub kills: u64 = 0
+    pub deaths: u64 = 0
+    pub streak: u64 = 0
+    pub trigger: bool = false
+    // Bot memory.
+    foe: u64 = MEN
+    seen: f32 = 0.0
+    think: f32 = 0.0
+    strafe: f32 = 1.0
+    replan: f32 = 0.0
+    step: u64 = 0
+    stuck: f32 = 0.0
+}
+
+/// What a soldier wants to do this step, whether a person or a bot is deciding.
+@derive(Copy)
+pub struct Intent {
+    pub ahead: f32 = 0.0
+    pub side: f32 = 0.0
+    pub sprint: bool = false
+    pub crouch: bool = false
+    pub jump: bool = false
+    pub fire: bool = false
+    pub aim: bool = false
+    pub reload: bool = false
+    pub slap: bool = false
+    pub toss: bool = false
+    pub rain: bool = false
+    /// Weapon to switch to; `ARMS` keeps the current one.
+    pub pick: u64 = 3
+}
+
+@derive(Copy)
+pub struct Shot { pub pos: V3, pub vel: V3, pub ammo: Ammo, pub owner: u64, pub team: u64, pub life: f32, pub bounces: u64, pub spin: f32, pub cause: Cause }
+
+@derive(Copy, Eq)
+pub enum Part { Bone, Eye, Chunk, Hand, Heart }
+
+@derive(Copy)
+pub struct Gib { pub pos: V3, pub vel: V3, pub part: Part, pub size: f32, pub life: f32, pub spin: f32, pub axis: V3, pub team: u64, pub wet: bool, pub still: bool }
+
+@derive(Copy)
+pub struct Drop { pub pos: V3, pub vel: V3, pub r: f32, pub life: f32, pub team: u64 }
+
+@derive(Copy)
+pub struct Decal { pub pos: V3, pub n: V3, pub size: f32, pub seed: f32, pub team: u64, pub born: f32 }
+
+@derive(Copy)
+pub struct Pickup { pub pos: V3, pub wait: f32, pub fixed: bool, pub life: f32 }
+
+@derive(Copy)
+pub struct Blast { pub pos: V3, pub age: f32, pub size: f32, pub team: u64 }
+
+@derive(Copy)
+pub struct Obit { pub killer: u64, pub victim: u64, pub cause: Cause, pub age: f32 }
+
+@derive(Copy, Eq)
+pub enum Sound { Knuckle, Scatter, Cannon, Splat, Burst, Slap, Swing, Tick, Kill, Pop, Reload, Step, Jump, Heal, Hurt, Siren, Empty, Squeak, Win, Lose }
+
+/// A sound to play, at a place in the world (or in the player's head when `near`).
+@derive(Copy)
+pub struct Noise { pub sound: Sound, pub pos: V3, pub gain: f32, pub near: bool }
+
+@derive(Copy, Eq)
+pub enum Phase { Menu, Play, Over }
+
+pub struct Game {
+    pub world: World
+    pub men: Vec<Man>
+    routes: Vec<Vec<V3>>
+    pub shots: Vec<Shot>
+    pub gibs: Vec<Gib>
+    pub drops: Vec<Drop>
+    pub decals: Vec<Decal>
+    next_decal: u64
+    pub pickups: Vec<Pickup>
+    pub blasts: Vec<Blast>
+    pub feed: Vec<Obit>
+    pub noises: Vec<Noise>
+    pub score: [u64; 2]
+    pub time: f32
+    pub left: f32
+    pub phase: Phase
+    pub rng: Rng
+    /// Hit-marker timer and whether the last hit was a kill.
+    pub marker: f32
+    pub marker_kill: bool
+    pub rush_ready: bool
+    pub banner: f32
+    pub shake: f32
+    /// Falling bags still to come: count, where, and whose.
+    rain: u64
+    rain_wait: f32
+    rain_at: V3
+    rain_by: u64
+}
+
+pub fn Game.new(seed: u64) -> Game {
+    let g = Game {
+        world: World.new(),
+        men: [],
+        routes: [],
+        shots: [],
+        gibs: [],
+        drops: [],
+        decals: [],
+        next_decal: 0,
+        pickups: [],
+        blasts: [],
+        feed: [],
+        noises: [],
+        score: [0, 0],
+        time: 0.0,
+        left: MATCH_SECONDS,
+        phase: .Menu,
+        rng: Rng.new(seed),
+        marker: 0.0,
+        marker_kill: false,
+        rush_ready: false,
+        banner: 0.0,
+        shake: 0.0,
+        rain: 0,
+        rain_wait: 0.0,
+        rain_at: v3(0.0, 0.0, 0.0),
+        rain_by: 0,
+    }
+    g.reset()
+    g
+}
+
+/// Clears the field and starts a fresh match in the current phase.
+pub fn Game.reset(mut g: Game) {
+    g.men.clear()
+    g.routes.clear()
+    g.shots.clear()
+    g.gibs.clear()
+    g.drops.clear()
+    g.decals.clear()
+    g.next_decal = 0
+    g.blasts.clear()
+    g.feed.clear()
+    g.pickups.clear()
+    g.score = [0, 0]
+    g.left = MATCH_SECONDS
+    g.rush_ready = false
+    g.banner = 0.0
+    g.marker = 0.0
+    g.rain = 0
+    for i in 0..MEN {
+        let team = i / SQUAD
+        g.men.push(Man { pos: v3(0.0, 0.0, 0.0), vel: v3(0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0, team })
+        g.routes.push([])
+        g.spawn(i)
+    }
+    for p in [v3(0.0, 0.0, -9.0), v3(0.0, 0.0, 9.0), v3(-20.0, 0.0, -9.5), v3(20.0, 0.0, 9.5), v3(-20.0, 3.6, -12.0), v3(20.0, 3.6, 12.0), v3(-30.0, 0.0, -20.0), v3(30.0, 0.0, 20.0)] {
+        g.pickups.push(Pickup { pos: p, wait: 0.0, fixed: true, life: 1.0 })
+    }
+}
+
+pub fn Man.eye(m: Man) -> V3 { v3(m.pos.x, m.pos.y + mix(1.62, 1.08, m.crouch), m.pos.z) }
+pub fn Man.chest(m: Man) -> V3 { v3(m.pos.x, m.pos.y + mix(1.15, 0.75, m.crouch), m.pos.z) }
+pub fn Man.height(m: Man) -> f32 { mix(TALL, LOW, m.crouch) }
+pub fn Man.view(m: Man) -> Basis { Basis.look(m.yaw, m.pitch) }
+
+pub fn Game.say(mut g: Game, sound: Sound, pos: V3, gain: f32) {
+    if g.noises.len() < 48 { g.noises.push(Noise { sound, pos, gain, near: false }) }
+}
+
+fn Game.say_near(mut g: Game, sound: Sound, gain: f32) {
+    g.noises.push(Noise { sound, pos: v3(0.0, 0.0, 0.0), gain, near: true })
+}
+
+/// Drops soldier `i` at their team's end, at whichever spot is farthest from the enemy.
+fn Game.spawn(mut g: Game, i: u64) {
+    let team = g.men[i].team
+    let side: f32 = if team == 0 { 1.0 } else { -1.0 }
+    let best = v3(-29.0 * side, 0.0, 19.0 * side)
+    let best_d: f32 = -1.0
+    for _try in 0..10 {
+        let p = v3(g.rng.range(-30.0, -10.0) * side, 0.0, g.rng.range(13.0, 22.5) * side)
+        if g.world.blocked(p, 0.6, TALL) { continue }
+        let d: f32 = 1000.0
+        for m in g.men { if m.alive && m.team != team { d = minf(d, m.pos.dist(p)) } }
+        // Break ties at random so squads don't stack up.
+        d += g.rng.range(0.0, 6.0)
+        if d > best_d {
+            best_d = d
+            best = p
+        }
+    }
+    let old = g.men[i]
+    let yaw = std.f32.atan2(-best.x, best.z)
+    g.men[i] = Man {
+        pos: best, vel: v3(0.0, 0.0, 0.0), yaw, pitch: 0.0, team,
+        arm: if i == 0 { old.arm } else { pick_arm(mut g.rng) },
+        kills: old.kills, deaths: old.deaths,
+        strafe: if g.rng.unit() < 0.5 { -1.0 } else { 1.0 },
+        think: g.rng.range(0.0, 0.2),
+    }
+    g.routes[i].clear()
+}
+
+fn pick_arm(mut r: Rng) -> u64 {
+    let x = r.unit()
+    if x < 0.62 { 0 } else if x < 0.88 { 1 } else { 2 }
+}
+
+/// Advances everything by `dt` seconds. `you` drives soldier 0 during play; in the menu and after
+/// the match a bot takes over so the war never stops.
+pub fn Game.step(mut g: Game, you: Intent, dt: f32) {
+    g.time += dt
+    g.marker = tick(g.marker, dt)
+    g.banner = tick(g.banner, dt)
+    g.shake = tick(g.shake, dt * 1.6)
+    if g.phase == .Play {
+        g.left = tick(g.left, dt)
+        if g.left <= 0.0 || g.score[0] >= SCORE_TO_WIN || g.score[1] >= SCORE_TO_WIN {
+            g.phase = .Over
+            g.say_near(if g.score[0] >= g.score[1] { .Win } else { .Lose }, 1.0)
+        }
+    }
+    for i in 0..MEN {
+        if !g.men[i].alive {
+            g.men[i].respawn -= dt
+            if g.men[i].respawn <= 0.0 { g.spawn(i) }
+            continue
+        }
+        let want = if i == 0 && g.phase == .Play { you } else { g.decide(i, dt) }
+        g.act(i, want, dt)
+    }
+    g.step_shots(dt)
+    g.step_gore(dt)
+    g.step_pickups(dt)
+    g.step_rain(dt)
+    for f in mut g.feed { f.age += dt }
+    g.feed.retain { f => f.age < 6.0 }
+    for b in mut g.blasts { b.age += dt }
+    g.blasts.retain { b => b.age < 0.5 }
+}
+
+/// Moves soldier `i` and works their weapon according to `want`.
+fn Game.act(mut g: Game, i: u64, want: Intent, dt: f32) {
+    let m = g.men[i]
+    m.cool = tick(m.cool, dt)
+    m.swap = tick(m.swap, dt)
+    m.flash = tick(m.flash, dt)
+    m.hurt = tick(m.hurt, dt * 1.4)
+    m.toss = tick(m.toss, dt)
+    m.shield = tick(m.shield, dt)
+    m.kick = m.kick * std.f32.exp(-11.0 * dt)
+    m.since_hit += dt
+
+    // Stance. Standing back up needs headroom.
+    let low = want.crouch || (m.crouch > 0.5 && g.world.blocked(m.pos, RADIUS * 0.9, TALL))
+    m.crouch += ((if low { 1.0 } else { 0.0 }) - m.crouch) * ease(14.0, dt)
+    let aiming = want.aim && m.reload <= 0.0 && m.slap <= 0.0
+    m.aim += ((if aiming { 1.0 } else { 0.0 }) - m.aim) * ease(16.0, dt)
+
+    // Movement: quick to start, quick to stop, with a little steering in the air.
+    let len = std.f32.sqrt(want.ahead * want.ahead + want.side * want.side)
+    let sprint = want.sprint && want.ahead > 0.0 && !low && !aiming && m.slap <= 0.0
+    let top: f32 = if low { 2.4 } else if sprint { 7.6 } else if aiming { 3.2 } else { 5.0 }
+    let flat = Basis.look(m.yaw, 0.0)
+    let k = if len > 1.0 { top / len } else { top }
+    let goal = flat.r.scale(want.side * k).mad(flat.f, want.ahead * k)
+    let grip = ease(if m.grounded { 13.0 } else { 2.2 }, dt)
+    m.vel.x += (goal.x - m.vel.x) * grip
+    m.vel.z += (goal.z - m.vel.z) * grip
+    if want.jump && m.grounded {
+        m.vel.y = 7.2
+        m.grounded = false
+        g.say(.Jump, m.pos, 0.5)
+    }
+    m.vel.y -= GRAVITY * dt
+    let fall = m.vel.y
+    let was_up = !m.grounded
+    let moved = g.world.slide(m.pos, m.vel, RADIUS, m.height(), m.grounded, dt)
+    m.pos = moved.pos
+    m.vel = moved.vel
+    m.grounded = moved.grounded
+    if was_up && m.grounded && fall < -6.0 { g.say(.Step, m.pos, 0.9) }
+    let speed = std.f32.sqrt(m.vel.x * m.vel.x + m.vel.z * m.vel.z)
+    if m.grounded && speed > 0.4 {
+        let before = std.f32.floor(m.stride / PI)
+        m.stride += speed * dt * 1.75
+        if std.f32.floor(m.stride / PI) > before { g.say(.Step, m.pos, if low { 0.12 } else { 0.45 }) }
+    }
+
+    // Blood slowly refills once nobody has hit you for a while.
+    if m.since_hit > 5.0 && m.hp < FULL { m.hp = minf(FULL, m.hp + 14.0 * dt) }
+
+    // Weapon handling.
+    if want.pick < ARMS && want.pick != m.arm {
+        m.arm = want.pick
+        m.swap = 0.35
+        m.reload = 0.0
+        g.say(.Reload, m.pos, 0.35)
+    }
+    let a = arm(m.arm)
+    if m.reload > 0.0 {
+        m.reload -= dt
+        if m.reload <= 0.0 {
+            m.reload = 0.0
+            m.ammo[m.arm] = a.mag
+        }
+    } else if (want.reload && m.ammo[m.arm] < a.mag) || (m.ammo[m.arm] == 0 && m.cool <= 0.0) {
+        m.reload = a.reload
+        g.say(.Reload, m.pos, 0.6)
+    }
+
+    // The bag slap: a wind-up, then one hit in front of you.
+    if m.slap > 0.0 {
+        m.slap = tick(m.slap, dt)
+        if !m.slap_hit && m.slap < 0.32 {
+            m.slap_hit = true
+            g.men[i] = m
+            g.land_slap(i)
+            m = g.men[i]
+        }
+    } else if want.slap && m.toss <= 0.0 {
+        m.slap = 0.45
+        m.slap_hit = false
+        m.reload = 0.0
+        g.say(.Swing, m.pos, 0.6)
+    }
+
+    if want.toss && m.bags > 0 && m.toss <= 0.0 && m.slap <= 0.0 {
+        m.bags -= 1
+        m.toss = 0.6
+        let v = m.view()
+        let from = v.at(m.eye(), -0.2, -0.05, 0.4)
+        g.shots.push(Shot {
+            pos: from, vel: v.f.scale(17.0).add(v3(m.vel.x * 0.5, 3.6, m.vel.z * 0.5)),
+            ammo: .Bag, owner: i, team: m.team, life: 1.5, bounces: 9, spin: 0.0, cause: .Burst,
+        })
+        g.say(.Swing, m.pos, 0.5)
+    }
+
+    let pull = want.fire && (a.auto || !m.trigger)
+    if pull && m.cool <= 0.0 && m.swap <= 0.0 && m.reload <= 0.0 && m.slap <= 0.0 && m.ammo[m.arm] > 0 {
+        m.ammo[m.arm] -= 1
+        m.cool = a.gap
+        m.flash = 0.06
+        m.shield = 0.0
+        let v = m.view()
+        let loose = a.spread * (1.0 - 0.7 * m.aim) * (1.0 + speed * 0.07) * (if m.grounded { 1.0 } else { 1.8 })
+        for _p in 0..a.pellets {
+            let off = g.rng.dir().scale(loose * g.rng.unit())
+            let dir = v.f.add(off).norm()
+            g.shots.push(Shot {
+                pos: v.at(m.eye(), 0.0, -0.04, 0.35), vel: dir.scale(a.speed),
+                ammo: a.ammo, owner: i, team: m.team, life: 2.6,
+                bounces: if a.ammo == .Eyeball { 1 } else { 0 },
+                spin: g.rng.range(0.0, TAU), cause: .Arm { i: m.arm },
+            })
+        }
+        m.kick += a.kick
+        if i == 0 {
+            m.pitch = minf(m.pitch + a.kick * 0.45 * (1.0 - 0.4 * m.aim), 1.5)
+            m.yaw += a.kick * 0.25 * g.rng.range(-1.0, 1.0)
+        }
+        g.say(if m.arm == 0 { .Knuckle } else if m.arm == 1 { .Scatter } else { .Cannon }, m.eye(), 1.0)
+    } else if want.fire && !m.trigger && m.reload > 0.0 {
+        g.say(.Empty, m.pos, 0.4)
+    }
+    m.trigger = want.fire
+
+    if want.rain && i == 0 && g.rush_ready {
+        g.rush_ready = false
+        let v = m.view()
+        let h = g.world.ray(m.eye(), v.f, 60.0)
+        g.rain = 16
+        g.rain_wait = 0.9
+        g.rain_at = m.eye().mad(v.f, minf(h.t, 60.0))
+        g.rain_by = i
+        g.banner = 2.5
+        g.say_near(.Siren, 0.9)
+    }
+    g.men[i] = m
+}
+
+/// Resolves a slap: everyone hostile within reach and roughly ahead gets a faceful of blood bag.
+fn Game.land_slap(mut g: Game, i: u64) {
+    let m = g.men[i]
+    let v = m.view()
+    for j in 0..MEN {
+        let o = g.men[j]
+        if !o.alive || o.team == m.team { continue }
+        let to = o.chest().sub(m.eye())
+        if to.len() < 2.6 && to.norm().dot(v.f) > 0.55 && g.world.clear(m.eye(), o.chest()) {
+            g.say(.Slap, o.pos, 1.0)
+            g.men[j].vel = o.vel.add(v3(v.f.x * 9.0, 3.5, v.f.z * 9.0))
+            g.men[j].grounded = false
+            g.spill(o.chest(), v.f.scale(5.0), 22, m.team)
+            g.wound(j, 75.0, i, .Slap, v.f)
+        }
+    }
+}
+
+/// Takes blood out of soldier `j`. Empty soldiers burst.
+pub fn Game.wound(mut g: Game, j: u64, damage: f32, by: u64, cause: Cause, dir: V3) {
+    let o = g.men[j]
+    if !o.alive || o.shield > 0.0 { return }
+    // Bots go a little easy on you.
+    let scale: f32 = if by != 0 && j == 0 && g.phase == .Play { 0.42 } else { 1.0 }
+    o.hp -= damage * scale
+    o.hurt = 1.0
+    o.since_hit = 0.0
+    if by < MEN && by != j { o.foe = by }
+    g.men[j] = o
+    if j == 0 { g.say_near(.Hurt, 0.7) }
+    let dead = o.hp <= 0.0
+    if by == 0 && j != 0 {
+        g.marker = if dead { 0.4 } else { 0.18 }
+        g.marker_kill = dead
+        g.say_near(if dead { .Kill } else { .Tick }, 0.6)
+    }
+    if dead { g.burst(j, by, cause, dir) }
+}
+
+/// Soldier `j` comes apart.
+fn Game.burst(mut g: Game, j: u64, by: u64, cause: Cause, dir: V3) {
+    let o = g.men[j]
+    o.alive = false
+    o.respawn = 3.0
+    o.deaths += 1
+    o.streak = 0
+    g.men[j] = o
+    let c = o.chest()
+    if by < MEN && by != j {
+        g.men[by].kills += 1
+        g.men[by].streak += 1
+        if by == 0 && g.men[0].streak % RUSH_AT == 0 {
+            g.rush_ready = true
+            g.banner = 3.0
+            g.say_near(.Heal, 0.9)
+        }
+    }
+    if g.phase == .Play { g.score[1 - o.team] += 1 }
+    g.feed.push(Obit { killer: by, victim: j, cause, age: 0.0 })
+    if g.feed.len() > 5 { let _ = g.feed.remove(0) ?? Obit { killer: 0, victim: 0, cause, age: 0.0 } }
+    g.say(.Pop, c, 1.0)
+    g.spill(c, dir.scale(4.0).add(v3(0.0, 2.5, 0.0)), 75, o.team)
+    let kinds: [Part; 13] = [.Bone, .Bone, .Bone, .Eye, .Eye, .Chunk, .Chunk, .Chunk, .Chunk, .Hand, .Hand, .Heart, .Bone]
+    for part in kinds {
+        let push = g.rng.dir().scale(g.rng.range(1.5, 6.0)).add(dir.scale(g.rng.range(1.0, 6.0)))
+        let size: f32 = match part {
+            .Bone => g.rng.range(0.13, 0.22),
+            .Eye => 0.075,
+            .Chunk => g.rng.range(0.08, 0.17),
+            .Hand => 0.11,
+            .Heart => 0.14,
+        }
+        g.toss_gib(c.add(g.rng.dir().scale(0.35)), push.add(v3(0.0, 4.0, 0.0)), part, size, o.team)
+    }
+    g.splat_down(o.pos, 2.4, o.team)
+    if g.rng.unit() < 0.4 { g.pickups.push(Pickup { pos: o.pos, wait: 0.0, fixed: false, life: 18.0 }) }
+}
+
+fn Game.toss_gib(mut g: Game, pos: V3, vel: V3, part: Part, size: f32, team: u64) {
+    if g.gibs.len() >= MAX_GIBS { let _ = g.gibs.swap_remove(0) ?? return }
+    g.gibs.push(Gib { pos, vel, part, size, life: g.rng.range(9.0, 14.0), spin: g.rng.range(0.0, TAU), axis: g.rng.dir(), team, wet: true, still: false })
+}
+
+/// Sprays `n` droplets from `pos`, carried along by `push`.
+pub fn Game.spill(mut g: Game, pos: V3, push: V3, n: u64, team: u64) {
+    for _i in 0..n {
+        if g.drops.len() >= MAX_DROPS { return }
+        let v = g.rng.dir().scale(g.rng.range(0.5, 5.5)).add(push.scale(g.rng.range(0.3, 1.2)))
+        let u = g.rng.unit()
+        g.drops.push(Drop { pos, vel: v, r: 0.016 + 0.05 * u * u, life: g.rng.range(0.8, 2.2), team })
+    }
+}
+
+/// Paints a splat on a surface. The oldest splat goes once the field is full.
+pub fn Game.stain(mut g: Game, pos: V3, n: V3, size: f32, team: u64) {
+    let d = Decal { pos, n, size, seed: g.rng.unit() * 100.0, team, born: g.time }
+    if g.decals.len() < MAX_DECALS { g.decals.push(d) } else { g.decals[g.next_decal] = d }
+    g.next_decal = (g.next_decal + 1) % MAX_DECALS
+}
+
+fn Game.splat_down(mut g: Game, pos: V3, size: f32, team: u64) {
+    let h = g.world.ray(v3(pos.x, pos.y + 0.5, pos.z), v3(0.0, -1.0, 0.0), 6.0)
+    if h.hit { g.stain(v3(pos.x, pos.y + 0.5 - h.t, pos.z), h.n, size, team) }
+}
+
+/// Everything goes red: damage falls off to nothing at `size` metres, and walls protect.
+fn Game.explode(mut g: Game, pos: V3, size: f32, damage: f32, by: u64, team: u64, cause: Cause) {
+    g.blasts.push(Blast { pos, age: 0.0, size, team })
+    g.say(.Burst, pos, 1.0)
+    g.spill(pos, v3(0.0, 3.0, 0.0), 60, team)
+    g.shake = maxf(g.shake, clampf(1.3 - pos.dist(g.men[0].pos) / 14.0, 0.0, 1.0))
+    for _i in 0..7 {
+        let d = g.rng.dir()
+        let h = g.world.ray(pos, d, size)
+        if h.hit { g.stain(pos.mad(d, h.t), h.n, g.rng.range(0.8, 2.0), team) }
+    }
+    g.splat_down(pos, size * 0.8, team)
+    for _i in 0..5 {
+        let up = g.rng.dir().scale(5.0).add(v3(0.0, 5.0, 0.0))
+        g.toss_gib(pos, up, .Chunk, g.rng.range(0.06, 0.13), team)
+    }
+    for j in 0..MEN {
+        let o = g.men[j]
+        if !o.alive || (o.team == team && j != by) { continue }
+        let d = o.chest().dist(pos)
+        if d < size && g.world.clear(pos, o.chest()) {
+            let away = o.chest().sub(pos).norm()
+            let hit = damage * (1.0 - 0.75 * d / size) * (if j == by { 0.4 } else { 1.0 })
+            g.men[j].vel = o.vel.mad(away, 6.0 * (1.0 - d / size)).add(v3(0.0, 2.0, 0.0))
+            g.wound(j, hit, by, cause, away)
+        }
+    }
+}
+
+/// Where the segment `a..b` first enters soldier `o`: a head sphere and an upright body capsule.
+/// Returns the fraction along the segment, and whether it was the head.
+pub fn Man.struck(o: Man, a: V3, b: V3, fat: f32) -> Option<(f32, bool)> {
+    let head = v3(o.pos.x, o.eye().y + 0.02, o.pos.z)
+    let d = b.sub(a)
+    let l2 = maxf(d.dot(d), 0.000001)
+    let th = clampf(head.sub(a).dot(d) / l2, 0.0, 1.0)
+    if a.mad(d, th).dist(head) < 0.21 + fat { return .Some((th, true)) }
+    // Closest approach in plan, then check the height there.
+    let f2 = maxf(d.x * d.x + d.z * d.z, 0.000001)
+    let t = clampf(((o.pos.x - a.x) * d.x + (o.pos.z - a.z) * d.z) / f2, 0.0, 1.0)
+    let p = a.mad(d, t)
+    let (dx, dz) = (p.x - o.pos.x, p.z - o.pos.z)
+    let top = o.pos.y + o.height() - 0.25
+    if dx * dx + dz * dz < (0.32 + fat) * (0.32 + fat) && p.y > o.pos.y - fat && p.y < top + fat { return .Some((t, false)) }
+    .None
+}
+
+fn Game.step_shots(mut g: Game, dt: f32) {
+    let live: Vec<Shot> = []
+    let work = std.mem.take(mut g.shots)
+    for shot in work {
+        let s = shot
+        s.life -= dt
+        s.spin += dt * 14.0
+        let drop: f32 = match s.ammo { .Knuckle => 2.0, .Eyeball => 7.0, .Heart => 13.0, .Bag => 17.0 }
+        s.vel.y -= drop * dt
+        let next = s.pos.mad(s.vel, dt)
+        let heavy = s.ammo == .Heart || s.ammo == .Bag
+        // Nearest hostile body on the way.
+        let hit_t: f32 = 2.0
+        let hit_j: u64 = MEN
+        let hit_head = false
+        for j in 0..MEN {
+            let o = g.men[j]
+            if o.alive && o.team != s.team {
+                if o.struck(s.pos, next, if heavy { 0.12 } else { 0.03 }) is .Some(k) {
+                    if k.0 < hit_t {
+                        hit_t = k.0
+                        hit_j = j
+                        hit_head = k.1
+                    }
+                }
+            }
+        }
+        let wall = g.world.ray(s.pos, next.sub(s.pos), 1.0)
+        if hit_j < MEN && hit_t <= wall.t {
+            let at = s.pos.mad(next.sub(s.pos), hit_t)
+            let dir = s.vel.norm()
+            if heavy {
+                g.explode(at, blast_size(s), blast_damage(s), s.owner, s.team, s.cause)
+            } else {
+                let a = arm(if s.ammo == .Knuckle { 0 } else { 1 })
+                let gore = g.men[hit_j].team
+                g.spill(at, dir.scale(2.5), if hit_head { 16 } else { 8 }, gore)
+                g.say(.Splat, at, 0.7)
+                // Blood carries through onto whatever stands behind.
+                let back = g.world.ray(at, dir, 5.0)
+                if back.hit { g.stain(at.mad(dir, back.t), back.n, g.rng.range(0.4, 1.0), gore) }
+                g.wound(hit_j, a.damage * (if hit_head { 1.9 } else { 1.0 }), s.owner, s.cause, dir)
+            }
+            continue
+        }
+        if wall.hit {
+            let at = s.pos.mad(next.sub(s.pos), wall.t).mad(wall.n, 0.03)
+            if s.ammo == .Heart {
+                g.explode(at.mad(wall.n, 0.2), blast_size(s), blast_damage(s), s.owner, s.team, s.cause)
+                continue
+            }
+            if s.bounces == 0 {
+                g.stain(at, wall.n, g.rng.range(0.18, 0.4), s.team)
+                g.spill(at, wall.n.scale(2.0), 3, s.team)
+                if g.rng.unit() < 0.25 { g.toss_gib(at, wall.n.scale(2.5).add(g.rng.dir()), if s.ammo == .Eyeball { .Eye } else { .Bone }, 0.05, s.team) }
+                g.say(.Splat, at, 0.25)
+                continue
+            }
+            s.bounces -= 1
+            s.vel = s.vel.mad(wall.n, -2.0 * s.vel.dot(wall.n)).scale(if s.ammo == .Bag { 0.42 } else { 0.7 })
+            s.pos = at
+            g.say(.Squeak, at, 0.3)
+        } else {
+            s.pos = next
+        }
+        if s.life <= 0.0 {
+            if s.ammo == .Bag { g.explode(s.pos.add(v3(0.0, 0.2, 0.0)), blast_size(s), blast_damage(s), s.owner, s.team, s.cause) }
+            continue
+        }
+        live.push(s)
+    }
+    g.shots.append_copy(live)
+}
+
+fn blast_size(s: Shot) -> f32 { if s.ammo == .Heart { 4.6 } else { 5.2 } }
+fn blast_damage(s: Shot) -> f32 { if s.ammo == .Heart { arm(2).damage } else { 115.0 } }
+
+fn Game.step_gore(mut g: Game, dt: f32) {
+    let drops = std.mem.take(mut g.drops)
+    let keep: Vec<Drop> = []
+    for drop in drops {
+        let d = drop
+        d.life -= dt
+        d.vel.y -= 14.0 * dt
+        let move_by = d.vel.scale(dt)
+        let h = g.world.ray(d.pos, move_by, 1.0)
+        if h.hit {
+            if d.r > 0.03 || g.rng.unit() < 0.12 { g.stain(d.pos.mad(move_by, h.t), h.n, d.r * g.rng.range(4.0, 11.0), d.team) }
+        } else if d.life > 0.0 {
+            d.pos = d.pos.add(move_by)
+            keep.push(d)
+        }
+    }
+    g.drops.append_copy(keep)
+
+    for k in 0..g.gibs.len() {
+        let b = g.gibs[k]
+        b.life -= dt
+        if !b.still {
+            b.vel.y -= 16.0 * dt
+            b.spin += b.vel.len() * dt * 2.2
+            let by = b.vel.scale(dt)
+            let h = g.world.ray(b.pos, by, 1.0)
+            if h.hit {
+                b.pos = b.pos.mad(by, h.t).mad(h.n, 0.02)
+                b.vel = b.vel.mad(h.n, -1.5 * b.vel.dot(h.n)).scale(0.62)
+                if b.wet {
+                    b.wet = false
+                    g.stain(b.pos, h.n, b.size * g.rng.range(3.0, 6.0), b.team)
+                    g.say(.Splat, b.pos, 0.2)
+                }
+                if b.vel.len() < 0.7 && h.n.y > 0.5 { b.still = true }
+            } else {
+                b.pos = b.pos.add(by)
+            }
+        }
+        g.gibs[k] = b
+    }
+    g.gibs.retain { b => b.life > 0.0 && b.pos.y > -20.0 }
+}
+
+fn Game.step_pickups(mut g: Game, dt: f32) {
+    for k in 0..g.pickups.len() {
+        let p = g.pickups[k]
+        p.wait = tick(p.wait, dt)
+        if !p.fixed { p.life -= dt }
+        if p.wait <= 0.0 {
+            for i in 0..MEN {
+                let m = g.men[i]
+                if m.alive && m.pos.dist(p.pos) < 1.1 && (m.hp < FULL || m.bags < 3) {
+                    g.men[i].hp = minf(FULL, m.hp + 60.0)
+                    g.men[i].bags = if m.bags < 3 { m.bags + 1 } else { 3 }
+                    g.say(.Heal, p.pos, 0.8)
+                    p.wait = 15.0
+                    if !p.fixed { p.life = 0.0 }
+                    break
+                }
+            }
+        }
+        g.pickups[k] = p
+    }
+    g.pickups.retain { p => p.life > 0.0 }
+}
+
+/// Transfusion: blood bags fall out of the sky round the marked spot.
+fn Game.step_rain(mut g: Game, dt: f32) {
+    if g.rain == 0 { return }
+    g.rain_wait -= dt
+    if g.rain_wait > 0.0 { return }
+    g.rain -= 1
+    g.rain_wait = 0.14
+    let a = g.rng.range(0.0, TAU)
+    let r = 7.0 * std.f32.sqrt(g.rng.unit())
+    let at = v3(g.rain_at.x + r * cosf(a), 26.0, g.rain_at.z + r * sinf(a))
+    g.shots.push(Shot { pos: at, vel: v3(0.0, -24.0, 0.0), ammo: .Bag, owner: g.rain_by, team: g.men[g.rain_by].team, life: 1.0, bounces: 2, spin: a, cause: .Rain })
+}

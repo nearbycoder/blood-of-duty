@@ -1,0 +1,11 @@
+/// Blood of Duty: a first-person arena shooter fought by soldiers made of blood, for the browser.
+/// The simulation, bots, geometry, HUD and sound synthesis are all here, compiled to WebAssembly;
+/// `web/` holds the thin WebGPU host.
+Package {
+    name: "bloodofduty"
+    version: "0.1.0"
+    src: "src"
+    entry: "bloodofduty.root"
+    caps: []
+    ffi: Ffi { symbols: ["bod_*"] }
+}

@@ -1,0 +1,122 @@
+@font-face { font-family: Archivo; src: url(assets/archivo.woff2) format('woff2'); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; }
+:root { --stock: #efe9dc; --ink: #1a0a0a; --blood: #b3060f; --vein: #3d1693; --dark: #14060a; --gap: clamp(20px, 5vw, 72px); }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { background: var(--dark); color: var(--ink); font: 500 18px/1.5 Archivo, system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+img, video, canvas { display: block; }
+h1, h2 { font-weight: 900; font-stretch: 66%; text-transform: uppercase; letter-spacing: -.012em; word-spacing: .06em; line-height: .88; text-wrap: balance; }
+h2 { font-size: clamp(44px, 7vw, 104px); }
+h3 { font-size: 26px; font-weight: 800; font-stretch: 90%; line-height: 1.15; display: flex; align-items: center; gap: 12px; }
+a { color: inherit; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 4px; }
+kbd { font: 700 14px/1 Archivo, sans-serif; display: inline-block; border: 1.5px solid; border-radius: 5px; padding: 5px 8px; margin-right: 3px; }
+ul { list-style: none; padding: 0; }
+.label { background: var(--stock); border-radius: 16px; box-shadow: 0 30px 80px rgb(10 0 2 / .55); }
+.scene { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.play { display: inline-block; background: var(--blood); color: #fff; text-decoration: none; font-weight: 800; font-stretch: 106%; font-size: 22px; line-height: 1.2; padding: 19px 30px; border-radius: 9px; transition: background .15s; }
+.play:hover { background: #d40a16; }
+.play:active { transform: translateY(1px); }
+.play:focus-visible { outline-color: var(--ink); }
+
+/* Hero: the running game behind a bag label */
+.hero { position: relative; min-height: 100svh; display: flex; align-items: flex-end; padding: clamp(12px, 3.6vw, 52px); padding-top: 26svh; overflow: hidden; }
+.hero canvas, .hero video { opacity: 0; transition: opacity .9s; }
+.hero .on { opacity: 1; }
+/* Wider than the window, so the tank stands clear of the label. */
+@media (min-width: 1000px) { .hero .scene { width: 144%; max-width: none; } }
+.tag { position: relative; --pad: clamp(18px, 2.4vw, 32px); width: min(704px, 100%); padding: var(--pad); padding-right: calc(var(--pad) * 2 + var(--bar)); --bar: clamp(18px, 3vw, 40px); }
+.bars { position: absolute; top: var(--pad); right: var(--pad); height: var(--bar); width: var(--tall, 380px); transform-origin: 100% 0; transform: rotate(-90deg) translate(0, -100%); padding: 0; fill: var(--ink); }
+h1 { font-size: clamp(74px, min(12vw, 21svh), 166px); line-height: .8; padding: .03em 0 .05em; color: transparent; -webkit-text-stroke: 2px var(--blood); paint-order: stroke;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 600' preserveAspectRatio='none'%3E%3Cpath d='M0 14C50-4 100-4 200 14S350 32 400 14V600H0z' fill='%23b3060f'/%3E%3C/svg%3E") 0 var(--empty) / 400px 600px repeat-x;
+  -webkit-background-clip: text; background-clip: text; --empty: 19%; animation: slosh 5s linear infinite, fill 2.6s cubic-bezier(.2, .7, .2, 1) both; }
+@property --empty { syntax: '<length>'; inherits: false; initial-value: 26px; }
+h1 { --empty: clamp(16px, 2.7vw, 38px); }
+h1 span { display: block; white-space: nowrap; }
+@keyframes slosh { from { background-position-x: 0; } to { background-position-x: 400px; } }
+@keyframes fill { from { --empty: 320px; } }
+.what { margin-top: 18px; font-size: clamp(19px, 2vw, 23px); line-height: 1.35; font-weight: 600; max-width: 30em; text-wrap: pretty; }
+.give { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; margin-top: 22px; }
+.give p { flex: 1 1 230px; font-size: 15px; line-height: 1.4; }
+.live { margin-top: 18px; padding-top: 12px; border-top: 2px solid var(--ink); font-size: 15px; font-weight: 700; color: var(--blood); }
+
+/* Squads */
+.squads { display: flex; height: min(88svh, 900px); background: var(--dark); }
+.squad { position: relative; flex: 1; overflow: hidden; color: #fff; transition: flex .5s cubic-bezier(.2, .8, .2, 1); }
+.squad img { width: 100%; height: 100%; object-fit: cover; }
+.arterial img { object-position: 49% 0; }
+.venous img { object-position: 44% 0; }
+.squad div { position: absolute; inset: auto 0 0; padding: 130px var(--gap) clamp(24px, 4vw, 52px); }
+.arterial div { background: linear-gradient(transparent, rgb(120 0 8 / .94) 62%); }
+.venous div { background: linear-gradient(transparent, rgb(38 12 96 / .94) 62%); }
+.squad h2 { font-size: clamp(52px, 9.6vw, 150px); }
+.squad p { margin-top: 12px; font-size: 20px; max-width: 24em; }
+@media (hover: hover) { .squad:hover { flex: 1.35; } }
+
+/* Guns: radio buttons drive the picture and the spec */
+.guns { position: relative; background: var(--dark); }
+.guns input { position: absolute; opacity: 0; pointer-events: none; top: 60%; }
+.shots { position: relative; height: max(720px, min(100svh, 62vw)); overflow: hidden; }
+.shots img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 62% 50%; opacity: 0; transition: opacity .25s; }
+.rack { position: absolute; left: var(--gap); bottom: var(--gap); width: min(470px, calc(100% - 2 * var(--gap))); padding: 30px; }
+.rack h2 { font-size: clamp(42px, 4.6vw, 62px); color: var(--blood); }
+.pick { margin: 20px 0; border-top: 2px solid var(--ink); }
+.pick label { display: flex; align-items: center; gap: 12px; padding: 11px 8px; border-bottom: 2px solid var(--ink); font-weight: 800; font-size: 20px; cursor: pointer; }
+.pick label:hover { color: var(--blood); }
+.spec { display: grid; }
+.spec > div { grid-area: 1 / 1; visibility: hidden; }
+.spec dl { margin-top: 14px; font-size: 16px; }
+.spec dl div { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; }
+.spec dd { font-weight: 800; }
+#g1:checked ~ .shots img:nth-child(1), #g2:checked ~ .shots img:nth-child(2), #g3:checked ~ .shots img:nth-child(3) { opacity: 1; }
+#g1:checked ~ .rack .spec > :nth-child(1), #g2:checked ~ .rack .spec > :nth-child(2), #g3:checked ~ .rack .spec > :nth-child(3) { visibility: visible; }
+#g1:checked ~ .rack [for=g1], #g2:checked ~ .rack [for=g2], #g3:checked ~ .rack [for=g3] { background: var(--blood); color: #fff; }
+#g1:focus-visible ~ .rack [for=g1], #g2:focus-visible ~ .rack [for=g2], #g3:focus-visible ~ .rack [for=g3] { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+/* Bags */
+.bags { background: var(--stock); padding: clamp(64px, 10vw, 140px) var(--gap); }
+.bags > h2 { color: var(--blood); max-width: 11em; }
+.bags figure img { width: 100%; height: auto; border-radius: 16px; }
+.slap { margin-top: clamp(30px, 5vw, 64px); }
+.bags ul { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 28px clamp(24px, 4vw, 60px); margin: 32px 0 clamp(56px, 8vw, 110px); }
+.bags li p, .rain p { margin-top: 8px; max-width: 27em; text-wrap: pretty; }
+.rain { display: grid; grid-template-columns: minmax(220px, 1fr) 2.4fr; gap: clamp(24px, 4vw, 60px); align-items: end; }
+.rain figcaption { order: -1; }
+.rain h3 { font-size: clamp(28px, 3vw, 40px); }
+
+/* Made in Blood */
+.made { background: var(--dark); color: var(--stock); padding: clamp(64px, 10vw, 140px) var(--gap); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 48px clamp(32px, 6vw, 96px); align-items: end; }
+.made h2 { margin-bottom: 30px; }
+.why p { margin-top: 16px; max-width: 34em; text-wrap: pretty; }
+.why dl { margin: 30px 0 26px; border-top: 2px solid; max-width: 34em; }
+.why dl div { display: flex; justify-content: space-between; gap: 20px; padding: 10px 0; border-bottom: 2px solid; }
+.why dd { font-weight: 800; font-variant-numeric: tabular-nums; }
+.code { background: var(--blood); border-radius: 16px; padding: clamp(20px, 3vw, 36px); color: #fff; }
+.code figcaption { font-weight: 700; font-size: 16px; margin-bottom: 18px; }
+pre { overflow-x: auto; font: 500 14.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+pre b { color: #ffc9bd; font-weight: 700; }
+pre i { color: #ffd9d0; }
+
+/* The ward */
+.ward { position: relative; min-height: 100svh; display: grid; align-items: end; justify-items: end; padding: var(--gap); padding-top: 38svh; overflow: hidden; }
+.ward .label { position: relative; width: min(600px, 100%); padding: clamp(24px, 3.4vw, 42px); }
+.ward h2 { font-size: clamp(46px, 6vw, 84px); color: var(--blood); }
+.ward p { margin: 14px 0 22px; font-size: 20px; }
+.keys { display: grid; grid-template-columns: 1fr 1fr; gap: 11px 24px; margin-top: 28px; padding-top: 22px; border-top: 2px solid var(--ink); font-size: 16px; }
+.keys div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+
+footer { background: var(--dark); color: var(--stock); padding: 40px var(--gap) 48px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 20px 60px; font-size: 15px; }
+footer p { max-width: 40em; }
+footer p:last-child { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+
+@media (max-width: 860px) {
+  .squads { flex-direction: column; height: auto; }
+  .squad { height: 78svh; flex: none; }
+
+  .shots { height: 62vw; min-height: 300px; }
+  .rack { position: relative; left: auto; bottom: auto; width: auto; margin: -28px var(--gap) 0; }
+  .guns { padding-bottom: 56px; }
+  .bags ul, .rain, .made { grid-template-columns: minmax(0, 1fr); }
+  .rain figcaption { order: 0; }
+}
+@media (max-width: 480px) { h1 { font-size: 22.6vw; } .play { font-size: 19px; padding-inline: 22px; white-space: nowrap; } pre { font-size: 12.5px; } }
+@media (prefers-reduced-motion: reduce) { *, h1 { animation: none !important; transition: none !important; } }

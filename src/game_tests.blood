@@ -1,0 +1,132 @@
+namespace bloodofduty
+
+const DT: f32 = 0.016666667
+
+/// Clears the field down to you and one enemy, face to face `gap` metres apart in the open.
+fn duel(gap: f32) -> Game {
+    let g = Game.new(7)
+    g.phase = .Play
+    for i in 0..MEN {
+        g.men[i].alive = i == 0 || i == SQUAD
+        g.men[i].respawn = 1000.0
+        g.men[i].shield = 0.0
+    }
+    g.men[0].pos = v3(-10.0, 0.0, 20.0)
+    g.men[0].yaw = PI * 0.5
+    g.men[0].pitch = 0.0
+    g.men[0].arm = 0
+    g.men[SQUAD].pos = v3(-10.0 + gap, 0.0, 20.0)
+    g.men[SQUAD].arm = 0
+    g.men[SQUAD].ammo = [0, 0, 0]
+    g
+}
+
+test "a burst from the Knuckler empties an enemy and scores" {
+    let g = duel(6.0)
+    let frames: u64 = 0
+    while g.men[SQUAD].alive && frames < 240 {
+        g.men[SQUAD].pos = v3(-4.0, 0.0, 20.0)
+        g.men[0].pitch = -0.03
+        g.men[0].yaw = PI * 0.5
+        g.step(Intent { fire: true }, DT)
+        frames += 1
+    }
+    assert !g.men[SQUAD].alive
+    assert g.score[0] == 1 && g.score[1] == 0
+    assert g.men[0].kills == 1 && g.gibs.len() > 8 && g.decals.len() > 0
+}
+
+test "the bag slap hits close and misses far" {
+    let near = duel(1.6)
+    for _i in 0..30 { near.step(Intent { slap: true }, DT) }
+    assert near.men[SQUAD].hp < 40.0
+    let far = duel(6.0)
+    far.men[SQUAD].hp = 100.0
+    for _i in 0..12 { far.step(Intent { slap: true }, DT) }
+    assert far.men[SQUAD].hp == 100.0
+}
+
+test "a thrown blood bag bursts and hurts, and uses up a bag" {
+    let g = duel(9.0)
+    // Throw west, down a lane with nothing in the way.
+    g.men[0].pos = v3(-5.0, 0.0, 20.0)
+    g.men[0].yaw = -PI * 0.5
+    g.step(Intent { toss: true }, DT)
+    assert g.men[0].bags == 1
+    let low: f32 = 100.0
+    for _i in 0..150 {
+        g.men[SQUAD].pos = v3(-18.0, 0.0, 20.0)
+        g.step(Intent {}, DT)
+        low = minf(low, g.men[SQUAD].hp)
+        if !g.men[SQUAD].alive { low = 0.0 }
+    }
+    assert low < 60.0
+}
+
+test "magazines run dry, reload themselves, and never go negative" {
+    let g = duel(6.0)
+    g.men[SQUAD].alive = false
+    let saw_empty = false
+    for _i in 0..400 {
+        g.step(Intent { fire: true }, DT)
+        saw_empty = saw_empty || g.men[0].ammo[0] == 0
+    }
+    assert saw_empty && g.men[0].ammo[0] <= 32
+}
+
+test "blood bags on the ground heal you and then recharge" {
+    let g = duel(6.0)
+    g.men[SQUAD].alive = false
+    g.men[0].hp = 20.0
+    g.men[0].pos = g.pickups[1].pos
+    g.step(Intent {}, DT)
+    assert g.men[0].hp >= 80.0 && g.pickups[1].wait > 10.0
+}
+
+test "friendly fire does nothing" {
+    let g = duel(6.0)
+    g.men[SQUAD].alive = false
+    g.men[1].alive = true
+    for _i in 0..120 {
+        g.men[1].pos = v3(-5.0, 0.0, 20.0)
+        g.step(Intent { fire: true }, DT)
+    }
+    assert g.men[1].hp == FULL && g.score[0] == 0
+}
+
+test "five kills in a row unlock the transfusion, which rains bags" {
+    let g = duel(6.0)
+    for _k in 0..5 {
+        g.men[SQUAD].alive = true
+        g.men[SQUAD].hp = 1.0
+        g.men[SQUAD].shield = 0.0
+        g.wound(SQUAD, 50.0, 0, .Slap, v3(1.0, 0.0, 0.0))
+    }
+    assert g.rush_ready && g.score[0] == 5
+    g.step(Intent { rain: true }, DT)
+    assert !g.rush_ready
+    let most: u64 = 0
+    for _i in 0..200 {
+        g.step(Intent {}, DT)
+        most = if g.shots.len() > most { g.shots.len() } else { most }
+    }
+    assert most >= 3
+}
+
+test "bots fight a whole match to a finish, inside the walls" {
+    let g = Game.new(42)
+    g.phase = .Play
+    let steps: u64 = 0
+    while g.phase == .Play && steps < 60000 {
+        // You are a bot too, so both sides are even.
+        let you = g.decide(0, DT)
+        g.step(you, DT)
+        steps += 1
+        g.noises.clear()
+        for m in g.men {
+            assert std.f32.abs(m.pos.x) < HALF_X && std.f32.abs(m.pos.z) < HALF_Z && m.pos.y > -0.1
+        }
+    }
+    assert g.phase == .Over
+    assert g.score[0] > 8 && g.score[1] > 8
+}

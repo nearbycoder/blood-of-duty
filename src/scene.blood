@@ -1,0 +1,641 @@
+/// Turns the game state into lists of things to draw. Plain floats in the shaders' struct order;
+/// no GPU calls here.
+namespace bloodofduty
+
+// Mesh numbers, matching the order `meshes` builds them in.
+pub const CUBE: u64 = 0
+pub const BALL: u64 = 1
+pub const ROD: u64 = 2
+pub const BAG: u64 = 3
+pub const HEART: u64 = 4
+pub const MESHES: u64 = 5
+
+/// Floats per `Inst`, `Man`, `Decal` and `Hud` in the shaders.
+pub const INST_F: u64 = 24
+pub const MAN_F: u64 = 132
+pub const DECAL_F: u64 = 12
+pub const HUD_F: u64 = 12
+
+const STEEL: V3 = V3 { x: 0.34, y: 0.35, z: 0.38 }
+const BONE: V3 = V3 { x: 0.86, y: 0.80, z: 0.66 }
+const ART: V3 = V3 { x: 0.50, y: 0.006, z: 0.012 }
+const VEN: V3 = V3 { x: 0.055, y: 0.02, z: 0.40 }
+const WHITE: V3 = V3 { x: 0.74, y: 0.74, z: 0.70 }
+
+pub fn blood_of(team: u64) -> V3 { if team == 0 { ART } else { VEN } }
+
+/// How a surface looks: the shader's material number, gloss, glow, and whether it belongs to the
+/// first-person view model.
+@derive(Copy)
+pub struct Look { pub col: V3, pub kind: f32, pub gloss: f32, pub glow: f32 = 0.0, pub near: f32 = 0.0 }
+
+pub struct Scene {
+    /// Instances per mesh. The first `fixed[k]` floats are the map and never change.
+    pub props: Vec<Vec<f32>>
+    fixed: Vec<u64>
+    pub men: Vec<f32>
+    pub decals: Vec<f32>
+    pub hud: Vec<f32>
+}
+
+/// The camera, in the terms the shaders want.
+@derive(Copy)
+pub struct Camera { pub pos: V3, pub b: Basis, pub fov: f32 }
+
+fn put(mut v: Vec<f32>, a: V3, w: f32) {
+    v.push(a.x)
+    v.push(a.y)
+    v.push(a.z)
+    v.push(w)
+}
+
+fn Scene.prop(mut s: Scene, mesh: u64, pos: V3, ax: V3, ay: V3, az: V3, l: Look) {
+    put(mut s.props[mesh], ax, 0.0)
+    put(mut s.props[mesh], ay, 0.0)
+    put(mut s.props[mesh], az, 0.0)
+    put(mut s.props[mesh], pos, 1.0)
+    put(mut s.props[mesh], l.col, 1.0)
+    put(mut s.props[mesh], v3(l.kind, l.gloss, l.glow), l.near)
+}
+
+/// A box `size` across, centred at local (x, y, z) of frame `b` at `o`.
+fn Scene.box(mut s: Scene, o: V3, b: Basis, at: V3, size: V3, l: Look) {
+    s.prop(CUBE, b.at(o, at.x, at.y, at.z), b.r.scale(size.x), b.u.scale(size.y), b.f.scale(size.z), l)
+}
+
+fn Scene.orb(mut s: Scene, pos: V3, r: f32, l: Look) {
+    s.prop(BALL, pos, v3(r, 0.0, 0.0), v3(0.0, r, 0.0), v3(0.0, 0.0, r), l)
+}
+
+/// A round bar from `a` to `b`.
+fn Scene.rod(mut s: Scene, a: V3, b: V3, r: f32, l: Look) {
+    let k = Basis.along(b.sub(a))
+    s.prop(ROD, a.lerp(b, 0.5), k.r.scale(r), k.f.scale(a.dist(b)), k.u.scale(r), l)
+}
+
+/// A long bone: a shaft with knuckles at both ends.
+fn Scene.bone(mut s: Scene, a: V3, b: V3, r: f32, l: Look) {
+    s.rod(a, b, r * 0.62, l)
+    let k = Basis.along(b.sub(a))
+    s.orb(a.mad(k.r, r * 0.6), r, l)
+    s.orb(a.mad(k.r, -r * 0.6), r, l)
+    s.orb(b.mad(k.r, r * 0.6), r, l)
+    s.orb(b.mad(k.r, -r * 0.6), r, l)
+}
+
+/// An eyeball looking along `dir`.
+fn Scene.eye(mut s: Scene, pos: V3, dir: V3, r: f32, team: u64, near: f32) {
+    let k = Basis.along(dir)
+    let iris = if team == 0 { v3(0.55, 0.20, 0.05) } else { v3(0.10, 0.35, 0.80) }
+    s.prop(BALL, pos, k.r.scale(r), k.u.scale(r), k.f.scale(r), Look { col: iris, kind: 12.0, gloss: 1.0, near })
+}
+
+fn bag_look(team: u64, near: f32) -> Look { Look { col: blood_of(team).scale(1.15), kind: 11.0, gloss: 0.95, near } }
+
+/// A blood bag `h` tall hanging in frame `b`, with its ports and a stub of tube.
+fn Scene.bag(mut s: Scene, pos: V3, b: Basis, h: f32, team: u64, near: f32) {
+    let half = h * 0.5
+    s.prop(BAG, pos, b.r.scale(half * 0.72), b.u.scale(half), b.f.scale(half * 0.34), bag_look(team, near))
+    let pale = Look { col: v3(0.80, 0.78, 0.72), kind: 8.0, gloss: 0.6, near }
+    s.rod(b.at(pos, half * 0.2, half * 0.9, 0.0), b.at(pos, half * 0.2, half * 1.3, 0.0), h * 0.03, pale)
+    s.rod(b.at(pos, -half * 0.2, half * 0.9, 0.0), b.at(pos, -half * 0.2, half * 1.3, 0.0), h * 0.03, pale)
+}
+
+pub fn Scene.new(w: World) -> Scene {
+    let s = Scene { props: [], fixed: [], men: [], decals: [], hud: [] }
+    for _k in 0..MESHES { s.props.push([]) }
+    s.build_map(w)
+    for k in 0..MESHES { s.fixed.push(s.props[k].len()) }
+    s
+}
+
+fn Scene.build_map(mut s: Scene, w: World) {
+    let b = Basis.look(0.0, 0.0)
+    for q in w.slabs {
+        let c = q.lo.lerp(q.hi, 0.5)
+        let size = q.hi.sub(q.lo)
+        let look = match q.stuff {
+            .Floor => Look { col: v3(0.36, 0.36, 0.34), kind: 1.0, gloss: 0.55 },
+            .Tile => Look { col: v3(0.52, 0.55, 0.52), kind: 2.0, gloss: 0.8 },
+            .Wall => Look { col: v3(0.50, 0.45, 0.38), kind: 3.0, gloss: 0.2 },
+            .Steel => Look { col: STEEL, kind: 4.0, gloss: 0.8 },
+            .Fridge => Look { col: WHITE, kind: 5.0, gloss: 0.7 },
+            .Van => Look { col: WHITE, kind: 6.0, gloss: 0.85, glow: q.team.to_f32() },
+            .Roof => Look { col: v3(0.46, 0.44, 0.42), kind: 8.0, gloss: 0.2 },
+            .Trim => Look { col: v3(0.58, 0.54, 0.47), kind: 2.0, gloss: 0.4 },
+            .Bags | .Tank => Look { col: STEEL, kind: 4.0, gloss: 0.8 },
+        }
+        if q.stuff == .Bags {
+            s.barricade(q)
+        } else if q.stuff == .Tank {
+            s.prop(ROD, c, v3(1.45, 0.0, 0.0), v3(0.0, size.y, 0.0), v3(0.0, 0.0, 1.45), Look { col: ART, kind: 7.0, gloss: 1.0 })
+            let steel = Look { col: STEEL, kind: 4.0, gloss: 0.9 }
+            s.prop(ROD, v3(0.0, 1.35, 0.0), v3(1.75, 0.0, 0.0), v3(0.0, 0.4, 0.0), v3(0.0, 0.0, 1.75), steel)
+            s.prop(ROD, v3(0.0, 6.5, 0.0), v3(1.75, 0.0, 0.0), v3(0.0, 0.5, 0.0), v3(0.0, 0.0, 1.75), steel)
+            for i in 0..6 {
+                let a = i.to_f32() * TAU / 6.0
+                s.rod(v3(1.58 * cosf(a), 1.2, 1.58 * sinf(a)), v3(1.58 * cosf(a), 6.6, 1.58 * sinf(a)), 0.07, steel)
+            }
+        } else {
+            s.prop(CUBE, c, v3(size.x, 0.0, 0.0), v3(0.0, size.y, 0.0), v3(0.0, 0.0, size.z), look)
+        }
+        if q.stuff == .Van {
+            let tyre = Look { col: v3(0.05, 0.05, 0.05), kind: 8.0, gloss: 0.3 }
+            for sx in [-1.0f32, 1.0] {
+                for sz in [-1.0f32, 1.0] {
+                    let p = v3(c.x + sx * (size.x * 0.5 - 0.6), 0.45, c.z + sz * (size.z * 0.5 - 0.1))
+                    s.rod(v3(p.x, p.y, p.z - 0.16), v3(p.x, p.y, p.z + 0.16), 0.45, tyre)
+                }
+            }
+            if size.x < 3.0 {
+                let dir: f32 = if q.team == 0 { 1.0 } else { -1.0 }
+                let glass = Look { col: v3(0.05, 0.08, 0.10), kind: 9.0, gloss: 1.0 }
+                s.box(v3(c.x + dir * 0.55, 1.62, c.z), b, v3(0.0, 0.0, 0.0), v3(1.0, 0.6, size.z + 0.04), glass)
+                let lamp = Look { col: v3(1.0, 0.9, 0.7), kind: 9.0, gloss: 0.5, glow: 3.0 }
+                s.box(v3(c.x + dir * 1.0, 0.95, c.z), b, v3(0.0, 0.0, 0.9), v3(0.05, 0.18, 0.35), lamp)
+                s.box(v3(c.x + dir * 1.0, 0.95, c.z), b, v3(0.0, 0.0, -0.9), v3(0.05, 0.18, 0.35), lamp)
+            }
+        }
+        if q.stuff == .Steel {
+            // A donor's couch.
+            s.box(v3(c.x, q.hi.y + 0.06, c.z), b, v3(0.0, 0.0, 0.0), v3(size.x - 0.1, 0.14, size.z - 0.1), Look { col: v3(0.16, 0.34, 0.34), kind: 8.0, gloss: 0.6 })
+        }
+    }
+    // Drip stands, strip lights and pipes: no collision, just atmosphere.
+    for k in [1.0f32, -1.0] {
+        let team: u64 = if k > 0.0 { 1 } else { 0 }
+        for p in [v3(-21.6, 0.0, -11.4), v3(-18.4, 0.0, -12.8), v3(-9.0, 0.0, -21.5), v3(5.4, 0.0, -12.6), v3(-29.5, 0.0, -9.0), v3(25.0, 0.0, -20.0), v3(16.0, 0.0, -4.0), v3(4.4, 1.2, 4.4)] {
+            s.drip_stand(v3(p.x * k, p.y, p.z * k), team)
+        }
+        let strip = Look { col: v3(0.80, 1.0, 0.95), kind: 9.0, gloss: 0.4, glow: 4.0 }
+        for x in [-23.0f32, -17.0] {
+            s.box(v3(x * k, 3.14, -12.0 * k), b, v3(0.0, 0.0, 0.0), v3(0.24, 0.06, 5.0), strip)
+        }
+        // Mains running round the walls.
+        let pipe = Look { col: blood_of(team).scale(0.9), kind: 9.0, gloss: 0.9 }
+        s.rod(v3(-32.0, 3.6, -23.8 * k), v3(32.0, 3.6, -23.8 * k), 0.13, pipe)
+        s.rod(v3(-31.8 * k, 3.6, -24.0), v3(-31.8 * k, 3.6, 24.0), 0.13, pipe)
+        s.rod(v3(-32.0, 4.1, -23.8 * k), v3(32.0, 4.1, -23.8 * k), 0.07, Look { col: STEEL, kind: 4.0, gloss: 0.8 })
+        for i in 0..9 {
+            let x = -28.0 + i.to_f32() * 7.0
+            s.box(v3(x, 2.5, -24.1 * k), b, v3(0.0, 0.0, 0.0), v3(0.5, 5.2, 0.5), Look { col: v3(0.52, 0.48, 0.42), kind: 3.0, gloss: 0.2 })
+        }
+    }
+    // A skyline of giant sample tubes beyond the walls.
+    let r = Rng.new(5)
+    for i in 0..34 {
+        let a = i.to_f32() * TAU / 34.0 + r.range(-0.05, 0.05)
+        let d = r.range(52.0, 85.0)
+        let h = r.range(9.0, 26.0)
+        let wide = r.range(1.6, 3.4)
+        let p = v3(cosf(a) * d, 0.0, sinf(a) * d * 0.9)
+        let full = h * r.range(0.35, 0.85)
+        let team = i % 2
+        s.rod(p, v3(p.x, full, p.z), wide, Look { col: blood_of(team), kind: 9.0, gloss: 0.9, glow: 0.25 })
+        s.rod(v3(p.x, full, p.z), v3(p.x, h, p.z), wide, Look { col: v3(0.55, 0.62, 0.64), kind: 9.0, gloss: 1.0 })
+        s.rod(v3(p.x, h, p.z), v3(p.x, h + 1.6, p.z), wide * 1.15, Look { col: if team == 0 { v3(0.5, 0.06, 0.05) } else { v3(0.15, 0.12, 0.5) }, kind: 8.0, gloss: 0.4 })
+    }
+}
+
+/// A wall of stacked blood bags filling the slab `q`.
+fn Scene.barricade(mut s: Scene, q: Slab) {
+    let size = q.hi.sub(q.lo)
+    let c = q.lo.lerp(q.hi, 0.5)
+    let long_x = size.x > size.z
+    let along = if long_x { v3(1.0, 0.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    let over = if long_x { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) }
+    let run = if long_x { size.x } else { size.z }
+    let deep = if long_x { size.z } else { size.x }
+    let rows = std.f32.round(size.y / 0.34).to_u64()
+    let r = Rng.new((c.x * 31.0 + c.z * 7.0 + 900.0).to_u64())
+    let tall = size.y / rows.to_f32()
+    for row in 0..rows {
+        let n = std.f32.round(run / 0.8).to_u64() - row % 2
+        for i in 0..n {
+            let x = (i.to_f32() + 0.5 - n.to_f32() * 0.5) * (run / std.f32.round(run / 0.8))
+            let twist = r.range(-0.09, 0.09)
+            let a = along.scale(cosf(twist)).mad(over, sinf(twist))
+            let o = over.scale(cosf(twist)).mad(along, -sinf(twist))
+            let p = v3(c.x, q.lo.y + tall * (row.to_f32() + 0.5), c.z).mad(along, x)
+            let shade = r.range(0.75, 1.25)
+            s.prop(BAG, p, a.scale(0.44), o.scale(deep * 0.58), v3(0.0, tall * 0.66, 0.0), Look { col: blood_of(q.team).scale(shade), kind: 14.0, gloss: 0.9 })
+        }
+    }
+}
+
+fn Scene.drip_stand(mut s: Scene, p: V3, team: u64) {
+    let steel = Look { col: v3(0.6, 0.6, 0.62), kind: 4.0, gloss: 0.9 }
+    s.rod(p, v3(p.x, p.y + 2.05, p.z), 0.02, steel)
+    s.rod(v3(p.x - 0.22, p.y + 2.05, p.z), v3(p.x + 0.22, p.y + 2.05, p.z), 0.014, steel)
+    for i in 0..5 {
+        let a = i.to_f32() * TAU / 5.0
+        s.rod(v3(p.x, p.y + 0.1, p.z), v3(p.x + 0.28 * cosf(a), p.y + 0.03, p.z + 0.28 * sinf(a)), 0.014, steel)
+    }
+    s.bag(v3(p.x + 0.2, p.y + 1.78, p.z), Basis.look(p.x + p.z, 0.0), 0.34, team, 0.0)
+}
+
+/// Builds everything that moves. `mine` hides soldier 0 and draws their hands instead.
+pub fn Scene.frame(mut s: Scene, g: Game, cam: Camera, mine: bool) {
+    for k in 0..MESHES { s.props[k].truncate(s.fixed[k]) }
+    s.men.clear()
+    s.decals.clear()
+    s.hud.clear()
+    for i in 0..MEN {
+        let m = g.men[i]
+        if m.alive && !(mine && i == 0) { s.soldier(m, i, g.time) }
+    }
+    if mine && g.men[0].alive { s.hands(g.men[0], cam, g.time) }
+
+    for q in g.shots {
+        let k = Basis.along(q.vel).roll(q.spin)
+        match q.ammo {
+            .Knuckle => {
+                let l = Look { col: BONE, kind: 13.0, gloss: 0.6, glow: 0.35 }
+                s.bone(k.at(q.pos, 0.0, 0.0, -0.09), k.at(q.pos, 0.0, 0.0, 0.05), 0.02, l)
+                s.rod(k.at(q.pos, 0.0, 0.0, -0.9), q.pos, 0.007, Look { col: blood_of(q.team).scale(1.6), kind: 10.0, gloss: 0.9, glow: 0.9 })
+            }
+            .Eyeball => s.eye(q.pos, k.tip(q.spin).f, 0.05, q.team, 0.0),
+            .Heart => s.heart(q.pos, k, 0.17 * (1.0 + 0.16 * sinf(q.spin * 2.0)), q.team, 0.0),
+            .Bag => s.bag(q.pos, k.tip(q.spin * 0.5), 0.42, q.team, 0.0),
+        }
+    }
+    for b in g.gibs {
+        // Sink away at the end rather than blinking out.
+        let r = b.size * clampf(b.life, 0.0, 1.0)
+        let k = Basis.along(b.axis).roll(b.spin).tip(b.spin * 0.7)
+        let flesh = Look { col: blood_of(b.team).scale(1.1), kind: 10.0, gloss: 0.9 }
+        match b.part {
+            .Bone => s.bone(k.at(b.pos, 0.0, 0.0, -r), k.at(b.pos, 0.0, 0.0, r), r * 0.2, Look { col: BONE, kind: 13.0, gloss: 0.6 }),
+            .Eye => s.eye(b.pos, k.f, r, b.team, 0.0),
+            .Heart => s.heart(b.pos, k, r * (1.0 + 0.1 * sinf(g.time * 9.0)), b.team, 0.0),
+            .Chunk => {
+                s.prop(BALL, b.pos, k.r.scale(r), k.u.scale(r * 0.7), k.f.scale(r * 0.85), flesh)
+                s.prop(BALL, k.at(b.pos, r * 0.6, r * 0.2, 0.0), k.r.scale(r * 0.6), k.u.scale(r * 0.6), k.f.scale(r * 0.5), flesh)
+            }
+            .Hand => {
+                s.prop(BALL, b.pos, k.r.scale(r * 0.55), k.u.scale(r * 0.25), k.f.scale(r * 0.6), flesh)
+                for i in 0..4 {
+                    let x = (i.to_f32() - 1.5) * r * 0.28
+                    s.rod(k.at(b.pos, x, 0.0, r * 0.4), k.at(b.pos, x * 1.3, r * 0.1, r * 1.2), r * 0.13, flesh)
+                }
+                s.rod(k.at(b.pos, r * 0.4, 0.0, 0.0), k.at(b.pos, r * 0.95, 0.0, r * 0.4), r * 0.14, flesh)
+            }
+        }
+    }
+    for d in g.drops {
+        // Droplets stretch along their path.
+        let k = Basis.along(d.vel)
+        let long = d.r * (1.0 + minf(d.vel.len() * 0.22, 2.5))
+        s.prop(BALL, d.pos, k.r.scale(d.r), k.u.scale(d.r), k.f.scale(long), Look { col: blood_of(d.team), kind: 9.0, gloss: 1.0, glow: 0.12 })
+    }
+    for p in g.pickups {
+        if p.wait > 0.0 { continue }
+        let b = Basis.look(g.time * 1.6, 0.0)
+        let at = v3(p.pos.x, p.pos.y + 0.75 + 0.1 * sinf(g.time * 2.5), p.pos.z)
+        s.bag(at, b, 0.62, 0, 0.0)
+        s.prop(ROD, v3(p.pos.x, p.pos.y + 0.02, p.pos.z), v3(0.5, 0.0, 0.0), v3(0.0, 0.03, 0.0), v3(0.0, 0.0, 0.5), Look { col: v3(0.9, 0.2, 0.15), kind: 9.0, gloss: 0.4, glow: 1.2 })
+    }
+    for b in g.blasts {
+        // A burst is a shell of liquid thrown outwards.
+        let k = b.age / 0.5
+        let r = b.size * 0.55 * std.f32.sqrt(k)
+        let l = Look { col: blood_of(b.team).scale(1.5), kind: 10.0, gloss: 1.0, glow: 1.6 * (1.0 - k) }
+        for i in 0..46 {
+            let y = 1.0 - (i.to_f32() + 0.5) / 23.0
+            let a = i.to_f32() * 2.39996
+            let q = std.f32.sqrt(maxf(1.0 - y * y, 0.0))
+            let far = 0.7 + 0.5 * sinf(i.to_f32() * 12.7)
+            s.orb(b.pos.mad(v3(q * cosf(a), y, q * sinf(a)), r * far), 0.34 * (1.0 - k) * (0.6 + 0.5 * cosf(i.to_f32() * 5.1)), l)
+        }
+    }
+    // Blood cells drift over the arena like airships.
+    for i in 0..7 {
+        let a = g.time * 0.012 * (1.0 + 0.2 * i.to_f32()) + i.to_f32() * 0.9
+        let p = v3(cosf(a) * 62.0, 27.0 + 6.0 * sinf(i.to_f32() * 2.1) + sinf(g.time * 0.4 + a) * 1.5, sinf(a) * 55.0)
+        let b = Basis.look(a * 3.0, 0.5 + 0.4 * sinf(g.time * 0.15 + i.to_f32()))
+        s.prop(BALL, p, b.r.scale(4.2), b.u.scale(4.2), b.f.scale(1.3), Look { col: v3(0.62, 0.05, 0.05), kind: 9.0, gloss: 0.6, glow: 0.25 })
+        s.prop(BALL, p, b.r.scale(2.0), b.u.scale(2.0), b.f.scale(1.42), Look { col: v3(0.42, 0.02, 0.03), kind: 9.0, gloss: 0.6, glow: 0.2 })
+    }
+    for d in g.decals {
+        put(mut s.decals, d.pos, d.size)
+        put(mut s.decals, d.n, 0.0)
+        put(mut s.decals, v3(d.seed, d.team.to_f32(), d.born), 0.0)
+    }
+}
+
+fn Scene.heart(mut s: Scene, pos: V3, k: Basis, r: f32, team: u64, near: f32) {
+    let l = Look { col: blood_of(team).scale(1.25), kind: 10.0, gloss: 0.95, glow: 0.15, near }
+    s.prop(HEART, pos, k.r.scale(r), k.u.scale(r), k.f.scale(r), l)
+    let pipe = Look { col: if team == 0 { v3(0.75, 0.25, 0.2) } else { v3(0.3, 0.25, 0.7) }, kind: 10.0, gloss: 0.9, near }
+    s.rod(k.at(pos, -r * 0.2, r * 0.5, 0.0), k.at(pos, -r * 0.35, r * 1.35, 0.0), r * 0.2, pipe)
+    s.rod(k.at(pos, r * 0.2, r * 0.5, 0.0), k.at(pos, r * 0.4, r * 1.2, r * 0.1), r * 0.16, pipe)
+}
+
+/// One tapered capsule of a soldier's body.
+fn Scene.limb(mut s: Scene, a: V3, ra: f32, b: V3, rb: f32) {
+    put(mut s.men, a, ra)
+    put(mut s.men, b, rb)
+}
+
+fn mid(a: V3, b: V3, bend: V3) -> V3 { a.lerp(b, 0.5).add(bend) }
+
+/// Poses a soldier from their state and hangs their kit on them.
+fn Scene.soldier(mut s: Scene, m: Man, i: u64, time: f32) {
+    let b = Basis.look(m.yaw, 0.0)
+    let v = m.view()
+    let c = m.crouch
+    let speed = std.f32.sqrt(m.vel.x * m.vel.x + m.vel.z * m.vel.z)
+    let go = if m.grounded { minf(speed / 4.5, 1.2) } else { 0.6 }
+    let (sw, lift) = (sinf(m.stride), cosf(m.stride))
+    let bob = 0.03 * go * std.f32.abs(lift) + 0.008 * sinf(time * 2.2 + i.to_f32())
+    // Legs swing along the direction of travel, so strafing looks like strafing.
+    let way = if speed > 0.3 { v3(m.vel.x / speed, 0.0, m.vel.z / speed) } else { b.f }
+    let hip = b.at(m.pos, 0.0, mix(0.90, 0.52, c) + bob, -0.04 * c)
+    let lean = 0.05 + 0.05 * go + 0.14 * c
+    let chest = b.at(hip, 0.0, mix(0.40, 0.33, c), lean)
+    let neck = b.at(chest, 0.0, 0.18, 0.02)
+    let head = b.at(chest, 0.0, 0.35, 0.05)
+    let step_l = m.pos.mad(way, sw * 0.40 * go).add(v3(0.0, 0.07 + 0.2 * go * maxf(lift, 0.0), 0.0)).mad(b.r, -0.13 - 0.05 * c)
+    let step_r = m.pos.mad(way, -sw * 0.40 * go).add(v3(0.0, 0.07 + 0.2 * go * maxf(-lift, 0.0), 0.0)).mad(b.r, 0.13 + 0.05 * c)
+    let bend = b.f.scale(0.09 + 0.26 * c)
+    let hip_l = b.at(hip, -0.10, -0.03, 0.0)
+    let hip_r = b.at(hip, 0.10, -0.03, 0.0)
+
+    // Hands follow the gun, and the gun follows the eyes.
+    let slap = slap_curve(m.slap)
+    let pull = m.kick * 1.4
+    let grip = v.at(chest, 0.13, 0.10, 0.30 - pull).add(v3(0.0, -0.12 * reload_dip(m), 0.0))
+    let fore = v.at(grip, -0.05, 0.02, 0.27)
+    let sh_l = b.at(chest, -0.24, 0.07, 0.0)
+    let sh_r = b.at(chest, 0.24, 0.07, 0.0)
+    let left = if m.slap > 0.0 { v.at(chest, -0.55 + 1.0 * slap, 0.35 - 0.3 * slap, 0.35 + 0.25 * sinf(slap * PI)) } else if m.toss > 0.3 { v.at(chest, -0.3, 0.5, 0.3) } else { fore }
+
+    let lo = v3(m.pos.x - 1.05, m.pos.y - 0.08, m.pos.z - 1.05)
+    let hi = v3(m.pos.x + 1.05, m.pos.y + 2.25, m.pos.z + 1.05)
+    put(mut s.men, lo, m.team.to_f32())
+    put(mut s.men, hi, m.hurt * m.hurt)
+    put(mut s.men, head, 1.0)
+    put(mut s.men, v.f, 0.0)
+    put(mut s.men, v3(14.0, i.to_f32() * 2.7, m.pos.y), clampf(m.shield, 0.0, 1.0))
+    s.limb(hip, 0.15, chest, 0.195)
+    s.limb(chest, 0.17, neck, 0.085)
+    s.limb(head, 0.165, b.at(head, 0.0, 0.10, -0.01), 0.125)
+    // The teardrop tip lags behind and wobbles.
+    let sway = 0.03 * sinf(time * 5.0 + i.to_f32() * 2.0)
+    s.limb(b.at(head, 0.0, 0.12, -0.02), 0.11, b.at(head, sway, 0.33, -0.07).mad(m.vel, -0.012), 0.012)
+    s.limb(sh_l, 0.078, mid(sh_l, left, v3(0.0, -0.11, 0.0).mad(b.r, -0.07)), 0.062)
+    s.limb(mid(sh_l, left, v3(0.0, -0.11, 0.0).mad(b.r, -0.07)), 0.060, left, 0.055)
+    s.limb(sh_r, 0.078, mid(sh_r, grip, v3(0.0, -0.13, 0.0).mad(b.r, 0.08)), 0.062)
+    s.limb(mid(sh_r, grip, v3(0.0, -0.13, 0.0).mad(b.r, 0.08)), 0.060, grip, 0.055)
+    s.limb(hip_l, 0.105, mid(hip_l, step_l, bend), 0.078)
+    s.limb(mid(hip_l, step_l, bend), 0.076, step_l, 0.058)
+    s.limb(hip_r, 0.105, mid(hip_r, step_r, bend), 0.078)
+    s.limb(mid(hip_r, step_r, bend), 0.076, step_r, 0.058)
+    s.limb(step_l, 0.066, b.at(step_l, 0.0, -0.01, 0.15), 0.054)
+    s.limb(step_r, 0.066, b.at(step_r, 0.0, -0.01, 0.15), 0.054)
+
+    s.gun(m, grip, v.tip(-0.6 * reload_dip(m)), 1.0, 0.0, time)
+    // Their reserve, worn as a pack.
+    s.bag(b.at(chest, 0.0, -0.05, -0.27), b, 0.46, m.team, 0.0)
+    let strap = Look { col: v3(0.10, 0.07, 0.05), kind: 8.0, gloss: 0.35 }
+    s.box(chest, b, v3(-0.13, 0.05, -0.02), v3(0.036, 0.34, 0.41), strap)
+    s.box(chest, b, v3(0.13, 0.05, -0.02), v3(0.036, 0.34, 0.41), strap)
+    if m.slap > 0.0 { s.bag(v.at(left, 0.05, -0.05, 0.24), v.roll(1.2 - 2.4 * slap).tip(-1.2), 0.5, m.team, 0.0) }
+}
+
+/// 0 at the start of a slap, 1 at the end, fast through the middle.
+fn slap_curve(t: f32) -> f32 {
+    let x = clampf(1.0 - t / 0.45, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// How far the gun is lowered for a reload or a weapon change, 0..1.
+fn reload_dip(m: Man) -> f32 {
+    let r = if m.reload > 0.0 {
+        let k = m.reload / arm(m.arm).reload
+        minf(minf(k * 6.0, (1.0 - k) * 6.0), 1.0)
+    } else { 0.0 }
+    maxf(r, clampf(m.swap / 0.35, 0.0, 1.0))
+}
+
+/// The player's own arms, gun and slapping bag.
+fn Scene.hands(mut s: Scene, m: Man, cam: Camera, time: f32) {
+    let v = cam.b
+    let a = m.aim
+    let speed = std.f32.sqrt(m.vel.x * m.vel.x + m.vel.z * m.vel.z)
+    let go = (if m.grounded { minf(speed / 6.0, 1.0) } else { 0.0 }) * (1.0 - 0.85 * a)
+    let bx = 0.016 * go * sinf(m.stride)
+    let by = 0.014 * go * std.f32.abs(cosf(m.stride)) + 0.003 * sinf(time * 1.7)
+    let dip = reload_dip(m)
+    let slap = if m.slap > 0.0 { sinf(slap_curve(m.slap) * PI) } else { 0.0 }
+    let run = if speed > 6.2 && m.grounded { 1.0f32 } else { 0.0 }
+    let sight: f32 = if m.arm == 0 { -0.112 } else if m.arm == 1 { -0.122 } else { -0.150 }
+    let grip = v.at(cam.pos,
+        mix(0.20, 0.0, a) + bx + 0.12 * slap,
+        mix(-0.205, sight, a) - by - 0.20 * dip - 0.12 * slap,
+        mix(0.47, 0.36, a) - m.kick * mix(1.1, 0.8, a))
+    let tilt = v.tip(m.kick * mix(0.9, 0.25, a) - 0.7 * dip - 0.14 * run).roll(-0.25 * dip - 0.12 * run)
+    s.gun(m, grip, tilt, 1.0, 1.0, time)
+
+    let elbow_r = v.at(cam.pos, 0.42, -0.52, 0.16)
+    let fore = tilt.at(grip, -0.012, -0.035, 0.27)
+    let hand_l = if m.slap > 0.0 {
+        let k = slap_curve(m.slap)
+        v.at(cam.pos, -0.55 + 0.95 * k, 0.02 - 0.16 * k + 0.1 * slap, 0.38 + 0.18 * slap)
+    } else if m.toss > 0.25 {
+        v.at(cam.pos, -0.22, 0.10 - (0.6 - m.toss), 0.40)
+    } else if dip > 0.0 {
+        fore.lerp(v.at(cam.pos, -0.05, -0.34, 0.36), dip)
+    } else { fore }
+    let elbow_l = v.at(cam.pos, -0.36, -0.50, 0.24)
+    let lo = v3(cam.pos.x - 1.3, cam.pos.y - 1.3, cam.pos.z - 1.3)
+    let hi = v3(cam.pos.x + 1.3, cam.pos.y + 1.3, cam.pos.z + 1.3)
+    put(mut s.men, lo, m.team.to_f32())
+    put(mut s.men, hi, 0.0)
+    put(mut s.men, cam.pos, 0.0)
+    put(mut s.men, v.f, 1.0)
+    put(mut s.men, v3(8.0, 1.0, m.pos.y), 0.0)
+    s.limb(elbow_r, 0.06, tilt.at(grip, 0.01, -0.05, -0.03), 0.034)
+    s.limb(tilt.at(grip, 0.015, -0.045, -0.01), 0.030, tilt.at(grip, -0.02, -0.03, 0.03), 0.018)
+    s.limb(elbow_l, 0.06, hand_l, 0.034)
+    // Fingers curl over the fore-end.
+    for i in 0..5 {
+        let z = -0.03 + i.to_f32() * 0.017
+        s.limb(tilt.at(hand_l, -0.02, 0.0, z), 0.015, tilt.at(hand_l, 0.022, 0.026, z), 0.011)
+    }
+    for _pad in 0..6 { s.limb(cam.pos, 0.0, cam.pos, 0.0) }
+    if m.slap > 0.0 { s.bag(v.at(hand_l, 0.06, 0.10, 0.10), v.roll(0.9 - 1.8 * slap_curve(m.slap)), 0.44, m.team, 1.0) }
+    if m.toss > 0.45 { s.bag(v.at(hand_l, 0.0, 0.12, 0.05), v, 0.3, m.team, 1.0) }
+}
+
+/// Builds the gun in soldier `m`'s hands from bone, steel and offal.
+fn Scene.gun(mut s: Scene, m: Man, o: V3, b: Basis, _k: f32, near: f32, time: f32) {
+    let steel = Look { col: STEEL, kind: 4.0, gloss: 0.85, near }
+    let dark = Look { col: v3(0.10, 0.10, 0.11), kind: 4.0, gloss: 0.7, near }
+    let bone = Look { col: BONE, kind: 13.0, gloss: 0.6, near }
+    let tube = Look { col: blood_of(m.team).scale(1.3), kind: 9.0, gloss: 1.0, glow: 0.15, near }
+    // Every gun shares a grip.
+    s.box(o, b.tip(0.35), v3(0.0, -0.055, -0.01), v3(0.032, 0.10, 0.042), dark)
+    let muzzle: f32 = if m.arm == 0 { 0.66 } else if m.arm == 1 { 0.56 } else { 0.52 }
+    if m.arm == 0 {
+        // The Knuckler: a spine for a barrel, fed from a blood bag.
+        s.box(o, b, v3(0.0, 0.02, 0.10), v3(0.046, 0.062, 0.30), steel)
+        s.box(o, b, v3(0.0, 0.058, 0.09), v3(0.024, 0.016, 0.26), dark)
+        for i in 0..8 {
+            let z = 0.27 + i.to_f32() * 0.042
+            s.orb(b.at(o, 0.0, 0.025, z), 0.024 - i.to_f32() * 0.0009, bone)
+            s.box(o, b, v3(0.0, 0.052, z), v3(0.009, 0.030, 0.014), bone)
+        }
+        s.rod(b.at(o, 0.0, 0.025, 0.24), b.at(o, 0.0, 0.025, 0.66), 0.012, dark)
+        s.bone(b.at(o, 0.0, -0.005, -0.04), b.at(o, 0.0, -0.03, -0.24), 0.022, bone)
+        let full = m.ammo[0].to_f32() / 32.0
+        if reload_dip(m) < 0.9 { s.bag(b.at(o, 0.0, -0.09, 0.13), b, 0.09 + 0.05 * full, m.team, near) }
+        s.rod(b.at(o, 0.028, -0.03, 0.13), b.at(o, 0.032, 0.03, 0.24), 0.006, tube)
+        s.rod(b.at(o, 0.032, 0.03, 0.24), b.at(o, 0.022, 0.025, 0.46), 0.006, tube)
+        // Sights: a ring at the back, a tooth at the front.
+        s.box(o, b, v3(-0.013, 0.088, 0.02), v3(0.005, 0.044, 0.010), dark)
+        s.box(o, b, v3(0.013, 0.088, 0.02), v3(0.005, 0.044, 0.010), dark)
+        s.box(o, b, v3(0.0, 0.090, 0.55), v3(0.005, 0.044, 0.008), Look { col: v3(1.0, 0.25, 0.15), kind: 9.0, gloss: 0.5, glow: 1.5, near })
+    } else if m.arm == 1 {
+        // The Optic Nerve: twin barrels and a rack of eyes, one per shell.
+        for x in [-0.021f32, 0.021] {
+            s.rod(b.at(o, x, 0.03, 0.10), b.at(o, x, 0.03, 0.56), 0.020, steel)
+            s.rod(b.at(o, x, 0.03, 0.54), b.at(o, x, 0.03, 0.562), 0.0235, dark)
+        }
+        s.box(o, b, v3(0.0, 0.015, 0.07), v3(0.066, 0.076, 0.20), dark)
+        s.rod(b.at(o, 0.0, -0.012, 0.20), b.at(o, 0.0, -0.012, 0.40), 0.026, bone)
+        s.bone(b.at(o, 0.0, -0.01, -0.02), b.at(o, 0.0, -0.05, -0.24), 0.028, bone)
+        for i in 0..m.ammo[1] {
+            let z = 0.0 + i.to_f32() * 0.036
+            let gaze = b.f.mad(b.u, 0.8).mad(b.r, 0.5 * sinf(time * 1.3 + i.to_f32()))
+            s.eye(b.at(o, 0.048, 0.030, z), gaze.mad(b.r, 1.2), 0.0175, m.team, near)
+        }
+        s.eye(b.at(o, 0.0, 0.090, 0.12), b.f.mad(b.r, 0.25 * sinf(time * 0.9)), 0.019, m.team, near)
+    } else {
+        // The Aorta Cannon: a fat pipe with a heart beating in the breech.
+        s.rod(b.at(o, 0.0, 0.045, 0.16), b.at(o, 0.0, 0.045, 0.52), 0.058, steel)
+        s.rod(b.at(o, 0.0, 0.045, 0.505), b.at(o, 0.0, 0.045, 0.53), 0.067, dark)
+        for i in 0..4 { s.rod(b.at(o, 0.0, 0.045, 0.20 + i.to_f32() * 0.08), b.at(o, 0.0, 0.045, 0.215 + i.to_f32() * 0.08), 0.065, bone) }
+        s.box(o, b, v3(0.0, -0.01, 0.06), v3(0.052, 0.045, 0.24), dark)
+        let beat = 1.0 + 0.10 * maxf(sinf(time * 8.0), 0.0) + 0.05 * maxf(sinf(time * 8.0 + 1.0), 0.0)
+        if m.ammo[2] > 0 { s.heart(b.at(o, 0.0, 0.055, 0.085), b, 0.052 * beat, m.team, near) }
+        s.rod(b.at(o, -0.04, 0.06, 0.08), b.at(o, -0.055, 0.085, 0.20), 0.011, tube)
+        s.rod(b.at(o, -0.055, 0.085, 0.20), b.at(o, -0.045, 0.09, 0.40), 0.011, tube)
+        s.bone(b.at(o, 0.0, 0.0, -0.05), b.at(o, 0.0, -0.03, -0.26), 0.032, bone)
+        s.box(o, b, v3(0.0, 0.125, 0.45), v3(0.006, 0.050, 0.008), Look { col: v3(1.0, 0.25, 0.15), kind: 9.0, gloss: 0.5, glow: 1.5, near })
+    }
+    if m.flash > 0.0 {
+        // The muzzle spits a star of hot blood.
+        let hot = Look { col: v3(1.0, 0.16, 0.06), kind: 9.0, gloss: 0.9, glow: 4.0, near }
+        let p = b.at(o, 0.0, 0.03, muzzle + 0.05)
+        let r: f32 = 0.022 * (1.0 + m.arm.to_f32() * 0.8)
+        s.orb(p, r, hot)
+        for i in 0..6 {
+            let a = i.to_f32() * TAU / 6.0 + m.stride * 7.0 + m.cool * 90.0
+            let far = r * (2.0 + 1.3 * sinf(i.to_f32() * 9.0 + time * 60.0))
+            s.rod(p, b.at(p, cosf(a) * far, sinf(a) * far, far * 1.4), r * 0.28, hot)
+        }
+    }
+}
+
+// ---- meshes ----------------------------------------------------------------------------------
+
+fn vert(mut v: Vec<f32>, p: V3, n: V3) {
+    put(mut v, p, 1.0)
+    put(mut v, n, 0.0)
+}
+
+/// Where (u, v) in 0..1 lands on a closed surface.
+fn surface(mesh: u64, u: f32, v: f32) -> V3 {
+    let a = u * TAU
+    let b = (v - 0.5) * PI
+    let d = v3(cosf(b) * cosf(a), sinf(b), cosf(b) * sinf(a))
+    if mesh == BAG {
+        // A pillow: squared-off outline, pinched to a seam round the edge.
+        let x = squash(cosf(a), 0.45) * squash(cosf(b), 0.35)
+        let y = squash(sinf(b), 0.55)
+        let z = squash(sinf(a), 0.9) * squash(cosf(b), 0.7)
+        return v3(x, y, z)
+    }
+    if mesh == HEART {
+        let t = (d.y + 1.0) * 0.5
+        let wide = 0.42 + 0.68 * std.f32.sqrt(t)
+        return v3(d.x * wide + 0.18 * (1.0 - t) * -1.0, d.y * 1.05 + 0.22 * std.f32.abs(d.x) * t, d.z * wide * 0.8)
+    }
+    d
+}
+
+fn squash(x: f32, p: f32) -> f32 {
+    let m = std.f32.abs(x)
+    let y = if m < 0.000001 { 0.0 } else { std.f32.pow(m, p) }
+    if x < 0.0 { -y } else { y }
+}
+
+/// Triangles for every mesh, as position and normal pairs.
+pub fn meshes() -> Vec<Vec<f32>> {
+    let out: Vec<Vec<f32>> = []
+    out.push(cube_mesh())
+    out.push(round_mesh(BALL, 20, 14))
+    out.push(rod_mesh(20))
+    out.push(round_mesh(BAG, 28, 18))
+    out.push(round_mesh(HEART, 22, 16))
+    out
+}
+
+fn cube_mesh() -> Vec<f32> {
+    let v: Vec<f32> = []
+    for f in 0..6 {
+        let s: f32 = if f % 2 == 0 { 1.0 } else { -1.0 }
+        let n = if f < 2 { v3(s, 0.0, 0.0) } else if f < 4 { v3(0.0, s, 0.0) } else { v3(0.0, 0.0, s) }
+        let a = if f < 2 { v3(0.0, 1.0, 0.0) } else if f < 4 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) }
+        let b = n.cross(a)
+        // Counter-clockwise seen from outside.
+        for q in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            vert(mut v, n.mad(a, q.0).mad(b, q.1).scale(0.5), n)
+        }
+    }
+    v
+}
+
+fn round_mesh(mesh: u64, nu: u64, nv: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for j in 0..nv {
+        for i in 0..nu {
+            for q in [(0u64, 0u64), (0, 1), (1, 1), (0, 0), (1, 1), (1, 0)] {
+                let x = (i + q.0).to_f32() / nu.to_f32()
+                let y = (j + q.1).to_f32() / nv.to_f32()
+                let p = surface(mesh, x, y)
+                // Normal from neighbouring points, kept off the poles where they coincide.
+                let yy = clampf(y, 0.02, 0.98)
+                let du = surface(mesh, x + 0.004, yy).sub(surface(mesh, x - 0.004, yy))
+                let dv = surface(mesh, x, yy + 0.004).sub(surface(mesh, x, yy - 0.004))
+                let n = dv.cross(du).norm()
+                vert(mut v, p, if n.dot(p) < 0.0 { n.scale(-1.0) } else { n })
+            }
+        }
+    }
+    v
+}
+
+fn rod_mesh(sides: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    for i in 0..sides {
+        let a = i.to_f32() * TAU / sides.to_f32()
+        let b = (i + 1).to_f32() * TAU / sides.to_f32()
+        let (na, nb) = (v3(cosf(a), 0.0, sinf(a)), v3(cosf(b), 0.0, sinf(b)))
+        let half = v3(0.0, 0.5, 0.0)
+        vert(mut v, na.sub(half), na)
+        vert(mut v, na.add(half), na)
+        vert(mut v, nb.add(half), nb)
+        vert(mut v, na.sub(half), na)
+        vert(mut v, nb.add(half), nb)
+        vert(mut v, nb.sub(half), nb)
+        for s in [1.0f32, -1.0] {
+            let n = v3(0.0, s, 0.0)
+            vert(mut v, n.scale(0.5), n)
+            vert(mut v, na.mad(n, 0.5), n)
+            vert(mut v, nb.mad(n, 0.5), n)
+        }
+    }
+    v
+}

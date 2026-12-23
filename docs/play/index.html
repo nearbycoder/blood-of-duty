@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play Blood of Duty</title>
+<meta name="description" content="Five on five, everyone made of blood. Runs in your browser with WebGPU.">
+<meta name="theme-color" content="#14060a">
+<link rel="icon" href="../assets/icon.svg">
+<link rel="preload" href="../assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="play.css">
+</head>
+<body>
+<canvas id="view" aria-label="Game view"></canvas>
+
+<main id="menu" class="sheet" hidden>
+  <form class="label" id="panel">
+    <header>
+      <h1 id="title">Blood of Duty</h1>
+      <p id="lede">First squad to spill sixty wins. You have eight minutes.</p>
+    </header>
+    <div class="acts">
+      <button type="submit" id="go">Deploy</button>
+      <button type="button" id="restart" class="quiet" hidden>Restart match</button>
+      <a href="../" class="quiet" id="leave">Leave</a>
+    </div>
+    <div class="cols">
+      <dl class="keys">
+        <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
+        <div><dt><kbd>Shift</kbd></dt><dd>Sprint</dd></div>
+        <div><dt><kbd>Space</kbd></dt><dd>Jump</dd></div>
+        <div><dt><kbd>C</kbd></dt><dd>Crouch</dd></div>
+        <div><dt><kbd>Click</kbd></dt><dd>Fire</dd></div>
+        <div><dt><kbd>Right click</kbd></dt><dd>Aim</dd></div>
+        <div><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Choose gun</dd></div>
+        <div><dt><kbd>R</kbd></dt><dd>Reload</dd></div>
+        <div><dt><kbd>V</kbd></dt><dd>Slap with a blood bag</dd></div>
+        <div><dt><kbd>G</kbd></dt><dd>Throw a blood bag</dd></div>
+        <div><dt><kbd>F</kbd></dt><dd>Transfusion, after five kills in one life</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
+      </dl>
+      <fieldset>
+        <legend>Settings</legend>
+        <label>Look speed <input type="range" id="sens" min="0.2" max="3" step="0.05"></label>
+        <label>Volume <input type="range" id="vol" min="0" max="1" step="0.02"></label>
+        <label>Sharpness <select id="sharp"><option value="2">High</option><option value="1.25">Medium</option><option value="0.75">Low</option></select></label>
+        <label class="tick"><input type="checkbox" id="invert"> Invert vertical look</label>
+      </fieldset>
+    </div>
+  </form>
+</main>
+
+<div id="load" class="sheet" role="status"><p>Filling the bags</p></div>
+<div id="fail" class="sheet" role="alert" hidden>
+  <div class="label">
+    <h1>No pulse</h1>
+    <p id="why"></p>
+    <p>Blood of Duty needs WebGPU. Current desktop versions of Chrome, Edge and Safari have it.</p>
+    <div class="acts"><a href="../" class="quiet">Back to the front page</a></div>
+  </div>
+</div>
+<script type="module" src="play.js"></script>
+</body>
+</html>

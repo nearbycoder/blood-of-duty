@@ -1,0 +1,39 @@
+namespace bloodofduty
+
+test "a session runs menu, match and frames with sane output" {
+    let s = Session.new(3)
+    let input: Vec<f32> = Vec.filled(INPUTS, 0.0)
+    input[IN_W] = 1280.0
+    input[IN_H] = 720.0
+    input[IN_PX] = 720.0
+    input[IN_DT] = 0.016
+    input[IN_PICK] = 3.0
+    s.frame(input)
+    assert s.uniforms.len() == 60 && s.scene.hud.len() == 0
+    s.start()
+    input[IN_FIRE] = 1.0
+    input[IN_AHEAD] = 1.0
+    for _i in 0..600 {
+        s.frame(input)
+        assert s.scene.men.len() % MAN_F == 0 && s.scene.hud.len() % HUD_F == 0
+        for x in s.uniforms { assert std.f32.is_finite(x) }
+        for x in s.scene.men { assert std.f32.is_finite(x) }
+    }
+    for k in 0..MESHES {
+        assert s.scene.props[k].len() % INST_F == 0
+        for x in s.scene.props[k] { assert std.f32.is_finite(x) }
+    }
+}
+
+test "every sound is audible, finite and within range" {
+    for k in 0..SOUNDS {
+        let v = synth(k)
+        assert v.len() > 1000
+        let top: f32 = 0.0
+        for x in v {
+            assert std.f32.is_finite(x)
+            top = maxf(top, std.f32.abs(x))
+        }
+        assert top > 0.4 && top <= 1.0
+    }
+}

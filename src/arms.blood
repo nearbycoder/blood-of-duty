@@ -1,0 +1,53 @@
+/// The arsenal. Everything that leaves a barrel is a body part.
+namespace bloodofduty
+
+@derive(Copy, Eq)
+pub enum Ammo { Knuckle, Eyeball, Heart, Bag }
+
+@derive(Copy)
+pub struct Arm {
+    pub ammo: Ammo
+    /// Damage per projectile (at the centre of the blast for explosives).
+    pub damage: f32
+    pub gap: f32
+    pub mag: u64
+    pub reload: f32
+    pub speed: f32
+    pub pellets: u64
+    pub spread: f32
+    pub kick: f32
+    pub zoom: f32
+    pub auto: bool
+}
+
+pub const ARMS: u64 = 3
+
+pub fn arm(i: u64) -> Arm {
+    if i == 0 {
+        // The Knuckler: a rifle that spits finger bones.
+        Arm { ammo: .Knuckle, damage: 21.0, gap: 0.095, mag: 32, reload: 1.5, speed: 105.0, pellets: 1, spread: 0.014, kick: 0.013, zoom: 1.5, auto: true }
+    } else if i == 1 {
+        // The Optic Nerve: a scattergun loaded with eyeballs. They bounce.
+        Arm { ammo: .Eyeball, damage: 14.0, gap: 0.72, mag: 6, reload: 1.9, speed: 62.0, pellets: 9, spread: 0.058, kick: 0.06, zoom: 1.2, auto: false }
+    } else {
+        // The Aorta Cannon: lobs a live heart that bursts.
+        Arm { ammo: .Heart, damage: 125.0, gap: 1.0, mag: 3, reload: 2.4, speed: 30.0, pellets: 1, spread: 0.004, kick: 0.09, zoom: 1.25, auto: false }
+    }
+}
+
+pub fn arm_name(i: u64) -> str {
+    if i == 0 { "THE KNUCKLER" } else if i == 1 { "OPTIC NERVE" } else { "AORTA CANNON" }
+}
+
+/// How a kill reads in the feed.
+@derive(Copy, Eq)
+pub enum Cause { Arm { i: u64 }, Slap, Burst, Rain }
+
+pub fn Cause.text(c: Cause) -> str {
+    match c {
+        .Arm { i } => if i == 0 { "KNUCKLED" } else if i == 1 { "EYEBALLED" } else { "HEARTBROKE" },
+        .Slap => "BAG-SLAPPED",
+        .Burst => "BURST",
+        .Rain => "TRANSFUSED",
+    }
+}

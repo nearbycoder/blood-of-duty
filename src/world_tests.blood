@@ -1,0 +1,53 @@
+namespace bloodofduty
+
+test "every spawn-side corner can reach the other side of the map" {
+    let w = World.new()
+    let a = v3(-29.0, 0.0, 20.0)
+    for goal in [v3(29.0, 0.0, -20.0), v3(20.0, 0.0, 10.0), v3(-20.0, 0.0, -14.0), v3(3.5, 1.2, 3.5)] {
+        let r = w.route(a, goal)
+        assert r.len() > 0
+        assert r[r.len() - 1].dist(v3(goal.x, 0.0, goal.z)) < 1.0
+    }
+}
+
+test "rays stop at walls and report the face they hit" {
+    let w = World.new()
+    let h = w.ray(v3(0.0, 1.5, 20.0), v3(0.0, 0.0, 1.0), 100.0)
+    assert h.hit
+    assert std.f32.abs(h.t - 4.0) < 0.01
+    assert h.n.z == -1.0
+    let down = w.ray(v3(-10.0, 5.0, 10.0), v3(0.0, -1.0, 0.0), 100.0)
+    assert down.hit && down.n.y == 1.0 && std.f32.abs(down.t - 5.0) < 0.01
+}
+
+test "bodies fall, land, climb the plaza steps and stop at walls" {
+    let w = World.new()
+    let m = Moved { pos: v3(-10.0, 3.0, 0.5), vel: v3(0.0, 0.0, 0.0), grounded: false }
+    for _i in 0..200 {
+        m = w.slide(m.pos, v3(0.0, m.vel.y - 0.2, 0.0), 0.35, 1.8, m.grounded, 0.01)
+    }
+    assert m.grounded && m.pos.y == 0.0
+    for _i in 0..150 {
+        m = w.slide(m.pos, v3(4.0, m.vel.y - 0.2, 0.0), 0.35, 1.8, m.grounded, 0.01)
+    }
+    assert std.f32.abs(m.pos.y - 1.2) < 0.01
+    for _i in 0..500 {
+        m = w.slide(m.pos, v3(4.0, m.vel.y - 0.2, 0.0), 0.35, 1.8, m.grounded, 0.01)
+    }
+    // The tank stands in the way.
+    assert m.pos.x < -1.8
+}
+
+test "the roof stairs are climbable" {
+    let w = World.new()
+    let m = Moved { pos: v3(-3.0, 0.0, -18.5), vel: v3(0.0, 0.0, 0.0), grounded: true }
+    for _i in 0..400 {
+        m = w.slide(m.pos, v3(-4.0, m.vel.y - 0.2, 0.0), 0.35, 1.8, m.grounded, 0.01)
+    }
+    assert std.f32.abs(m.pos.y - 3.6) < 0.01
+}
+
+test "angles wrap the short way" {
+    assert std.f32.abs(wrap_angle(TAU + 0.5) - 0.5) < 0.001
+    assert std.f32.abs(wrap_angle(-TAU - 0.5) + 0.5) < 0.001
+}

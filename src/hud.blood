@@ -1,0 +1,269 @@
+/// The heads-up display: letters, meters and the blood bag that is your health. Every element is
+/// one quad; the shader draws the shape its number asks for.
+namespace bloodofduty
+
+const RED: V3 = V3 { x: 0.93, y: 0.10, z: 0.09 }
+const BLUE: V3 = V3 { x: 0.46, y: 0.40, z: 1.0 }
+const PALE: V3 = V3 { x: 0.98, y: 0.94, z: 0.88 }
+const INK: V3 = V3 { x: 0.05, y: 0.01, z: 0.015 }
+
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:!?-+/%'()"
+/// Seven rows of five bits per letter, in the order of `LETTERS`.
+const BITS: [u8; 336] = [
+    14, 17, 17, 31, 17, 17, 17,  30, 17, 17, 30, 17, 17, 30,  14, 17, 16, 16, 16, 17, 14,
+    30, 17, 17, 17, 17, 17, 30,  31, 16, 16, 30, 16, 16, 31,  31, 16, 16, 30, 16, 16, 16,
+    14, 17, 16, 23, 17, 17, 15,  17, 17, 17, 31, 17, 17, 17,  14, 4, 4, 4, 4, 4, 14,
+    7, 2, 2, 2, 2, 18, 12,  17, 18, 20, 24, 20, 18, 17,  16, 16, 16, 16, 16, 16, 31,
+    17, 27, 21, 21, 17, 17, 17,  17, 17, 25, 21, 19, 17, 17,  14, 17, 17, 17, 17, 17, 14,
+    30, 17, 17, 30, 16, 16, 16,  14, 17, 17, 17, 21, 18, 13,  30, 17, 17, 30, 20, 18, 17,
+    15, 16, 16, 14, 1, 1, 30,  31, 4, 4, 4, 4, 4, 4,  17, 17, 17, 17, 17, 17, 14,
+    17, 17, 17, 17, 17, 10, 4,  17, 17, 17, 21, 21, 21, 10,  17, 17, 10, 4, 10, 17, 17,
+    17, 17, 17, 10, 4, 4, 4,  31, 1, 2, 4, 8, 16, 31,
+    14, 17, 17, 17, 17, 17, 14,  4, 12, 4, 4, 4, 4, 14,  14, 17, 1, 2, 4, 8, 31,
+    31, 2, 4, 2, 1, 17, 14,  2, 6, 10, 18, 31, 2, 2,  31, 16, 30, 1, 1, 17, 14,
+    6, 8, 16, 30, 17, 17, 14,  31, 1, 2, 4, 8, 8, 8,  14, 17, 17, 14, 17, 17, 14,
+    14, 17, 17, 15, 1, 2, 12,
+    0, 0, 0, 0, 0, 12, 12,  0, 0, 0, 0, 12, 4, 8,  0, 12, 12, 0, 12, 12, 0,
+    4, 4, 4, 4, 4, 0, 4,  14, 17, 1, 2, 4, 0, 4,  0, 0, 0, 31, 0, 0, 0,
+    0, 4, 4, 31, 4, 4, 0,  0, 1, 2, 4, 8, 16, 0,  24, 25, 2, 4, 8, 19, 3,
+    12, 4, 8, 0, 0, 0, 0,  2, 4, 8, 8, 8, 4, 2,  8, 4, 2, 2, 2, 4, 8,
+]
+
+pub fn man_name(i: u64) -> str {
+    match i {
+        0 => "YOU", 1 => "HEMO", 2 => "PLATELET", 3 => "SCAB", 4 => "RUSTY",
+        5 => "BRUISE", 6 => "VENA", 7 => "LEECH", 8 => "VARICOSE", _ => "DEOXY",
+    }
+}
+
+fn team_ink(team: u64) -> V3 { if team == 0 { RED } else { BLUE } }
+
+@derive(Copy, Eq)
+enum Side { Left, Centre, Right }
+
+fn Scene.quad(mut s: Scene, x: f32, y: f32, w: f32, h: f32, col: V3, a: f32, kind: f32, p: f32, q: f32) {
+    s.hud.push(x)
+    s.hud.push(y)
+    s.hud.push(w)
+    s.hud.push(h)
+    put(mut s.hud, col, a)
+    put(mut s.hud, v3(kind, p, q), 0.0)
+}
+
+pub fn text_width(t: str, size: f32) -> f32 { t.len().to_f32() * size * 0.72 }
+
+/// Writes `t` with letters `size` points tall. Returns nothing drawn for spaces.
+fn Scene.text(mut s: Scene, t: str, x: f32, y: f32, size: f32, col: V3, a: f32, side: Side) {
+    let wide = text_width(t, size)
+    let left = match side { .Left => x, .Centre => x - wide * 0.5, .Right => x - wide }
+    let cell = size * 8.0 / 7.0
+    // A dark twin underneath keeps letters readable over anything.
+    for pass in 0..2 {
+        let off = if pass == 0 { maxf(size * 0.07, 1.0) } else { 0.0 }
+        let at = left
+        for c in std.bytes.of_str(t) {
+            let g = glyph(c)
+            if g < 48 {
+                let hi: u64 = 0
+                let lo: u64 = 0
+                for r in 0..4 { hi = hi * 32 + BITS[g * 7 + r].to_u64() }
+                for r in 4..7 { lo = lo * 32 + BITS[g * 7 + r].to_u64() }
+                s.quad(at + off, y + off, size * 6.0 / 7.0, cell, if pass == 0 { INK } else { col }, if pass == 0 { a * 0.75 } else { a }, 1.0, hi.to_f32(), lo.to_f32())
+            }
+            at += size * 0.72
+        }
+    }
+}
+
+fn glyph(c: u8) -> u64 {
+    for i in 0..LETTERS.len() { if LETTERS.byte(i) == c { return i } }
+    48
+}
+
+/// Lays out the whole display on a `w` x `h` point canvas.
+pub fn Scene.display(mut s: Scene, g: Game, w: f32, h: f32) {
+    if g.phase == .Menu { return }
+    if g.phase == .Over {
+        s.scoreboard(g, w, h)
+        return
+    }
+    let m = g.men[0]
+    let low = if m.alive { clampf(1.0 - m.hp / 45.0, 0.0, 1.0) } else { 0.0 }
+    if low > 0.0 { s.quad(0.0, 0.0, w, 30.0 + 90.0 * low, v3(0.34, 0.0, 0.01), 0.85, 8.0, 0.0, 0.0) }
+    s.score_bar(g, w)
+    s.radar(g)
+    s.feed(g, w)
+    if !m.alive {
+        s.text("YOU BURST", w * 0.5, h * 0.36, 58.0, RED, 1.0, .Centre)
+        for f in g.feed {
+            if f.victim == 0 && f.age < 3.2 { s.text("${f.cause.text()} BY ${man_name(f.killer)}", w * 0.5, h * 0.36 + 76.0, 18.0, PALE, 0.95, .Centre) }
+        }
+        s.text("BACK IN ${(maxf(m.respawn, 0.0) + 0.99).to_u64()}", w * 0.5, h * 0.36 + 108.0, 15.0, PALE, 0.7, .Centre)
+        return
+    }
+    s.sights(g, m, w, h)
+    s.vitals(g, m, h)
+    s.weapon(m, w, h)
+    if g.banner > 0.0 {
+        let a = minf(g.banner * 2.0, 1.0)
+        let msg = if g.rush_ready { "TRANSFUSION READY" } else { "TRANSFUSION INBOUND" }
+        s.text(msg, w * 0.5, h * 0.24, 32.0, RED, a, .Centre)
+        if g.rush_ready { s.text("AIM AND PRESS F", w * 0.5, h * 0.24 + 46.0, 15.0, PALE, a, .Centre) }
+    }
+}
+
+fn Scene.score_bar(mut s: Scene, g: Game, w: f32) {
+    let c = w * 0.5
+    let full: f32 = 190.0
+    for t in 0..2 {
+        let k = clampf(g.score[t].to_f32() / SCORE_TO_WIN.to_f32(), 0.0, 1.0)
+        let ink = team_ink(t)
+        if t == 0 {
+            s.quad(c - 52.0 - full, 25.0, full, 9.0, INK, 0.6, 0.0, 0.0, 0.0)
+            s.quad(c - 52.0 - full * k, 25.0, full * k, 9.0, ink, 0.95, 0.0, 0.0, 0.0)
+            s.text("${g.score[0]}", c - 62.0 - full, 18.0, 24.0, ink, 1.0, .Right)
+            s.text("ARTERIAL", c - 54.0, 42.0, 10.0, PALE, 0.75, .Right)
+        } else {
+            s.quad(c + 52.0, 25.0, full, 9.0, INK, 0.6, 0.0, 0.0, 0.0)
+            s.quad(c + 52.0, 25.0, full * k, 9.0, ink, 0.95, 0.0, 0.0, 0.0)
+            s.text("${g.score[1]}", c + 62.0 + full, 18.0, 24.0, ink, 1.0, .Left)
+            s.text("VENOUS", c + 54.0, 42.0, 10.0, PALE, 0.75, .Left)
+        }
+    }
+    s.text(clock(g.left), c, 20.0, 20.0, PALE, 1.0, .Centre)
+}
+
+fn clock(t: f32) -> str {
+    let n = t.to_u64()
+    let sec = n % 60
+    if sec < 10 { "${n / 60}:0$sec" } else { "${n / 60}:$sec" }
+}
+
+/// A chart of the ward with north up: walls, your squad, and any enemy who is firing or in view.
+fn Scene.radar(mut s: Scene, g: Game) {
+    let k: f32 = 2.7
+    let (x0, y0) = (24.0f32, 22.0f32)
+    let (cx, cy) = (x0 + HALF_X * k, y0 + HALF_Z * k)
+    s.quad(x0 - 5.0, y0 - 5.0, HALF_X * k * 2.0 + 10.0, HALF_Z * k * 2.0 + 10.0, INK, 0.62, 0.0, 0.0, 0.0)
+    for q in g.world.slabs {
+        if q.stuff == .Floor || q.hi.y > 4.5 && q.stuff == .Wall || q.stuff == .Trim { continue }
+        let a: f32 = if q.stuff == .Roof { 0.14 } else if q.stuff == .Tile { 0.22 } else { 0.5 }
+        s.quad(cx + q.lo.x * k, cy + q.lo.z * k, maxf((q.hi.x - q.lo.x) * k, 1.4), maxf((q.hi.z - q.lo.z) * k, 1.4), PALE, a, 0.0, 0.0, 0.0)
+    }
+    let me = g.men[0]
+    for i in 1..MEN {
+        let m = g.men[i]
+        let shown = m.team == 0 || m.flash > 0.0 || m.cool > 0.0 || g.world.clear(me.eye(), m.eye()) && m.pos.dist(me.pos) < 30.0
+        if m.alive && shown { s.quad(cx + m.pos.x * k - 3.5, cy + m.pos.z * k - 3.5, 7.0, 7.0, team_ink(m.team), 1.0, 4.0, 0.0, 0.0) }
+    }
+    for p in g.pickups { if p.wait <= 0.0 { s.quad(cx + p.pos.x * k - 4.0, cy + p.pos.z * k - 5.0, 8.0, 10.0, PALE, 0.9, 5.0, 0.0, 0.0) } }
+    // You: a dot with a trail of smaller dots showing where you look.
+    let f = me.view().f
+    for i in 1..5 {
+        let d = i.to_f32() * 4.0
+        s.quad(cx + me.pos.x * k + f.x * d - 1.2, cy + me.pos.z * k + f.z * d - 1.2, 2.4, 2.4, PALE, 0.9 - 0.16 * i.to_f32(), 4.0, 0.0, 0.0)
+    }
+    s.quad(cx + me.pos.x * k - 4.5, cy + me.pos.z * k - 4.5, 9.0, 9.0, PALE, 1.0, 4.0, 0.0, 0.0)
+}
+
+fn Scene.feed(mut s: Scene, g: Game, w: f32) {
+    let y: f32 = 26.0
+    for f in g.feed {
+        let a = clampf(6.0 - f.age, 0.0, 1.0)
+        let size: f32 = 12.0
+        let x = w - 26.0
+        let dead = man_name(f.victim)
+        let how = f.cause.text()
+        let who = man_name(f.killer)
+        let wide = text_width(dead, size) + text_width(how, size) + text_width(who, size) + 24.0
+        let mine = f.killer == 0 || f.victim == 0
+        s.quad(x - wide - 10.0, y - 6.0, wide + 18.0, 26.0, if mine { v3(0.30, 0.02, 0.02) } else { INK }, 0.62 * a, 0.0, 0.0, 0.0)
+        s.text(dead, x, y, size, team_ink(f.victim / SQUAD), a, .Right)
+        x -= text_width(dead, size) + 12.0
+        s.text(how, x, y, size, PALE, a * 0.8, .Right)
+        x -= text_width(how, size) + 12.0
+        s.text(who, x, y, size, team_ink(f.killer / SQUAD), a, .Right)
+        y += 31.0
+    }
+}
+
+fn Scene.sights(mut s: Scene, g: Game, m: Man, w: f32, h: f32) {
+    let (cx, cy) = (w * 0.5, h * 0.5)
+    let speed = std.f32.sqrt(m.vel.x * m.vel.x + m.vel.z * m.vel.z)
+    let gap = 6.0 + speed * 1.3 + m.kick * 260.0 + (if m.grounded { 0.0 } else { 9.0 })
+    let a = (1.0 - m.aim) * (if m.reload > 0.0 || m.slap > 0.0 { 0.25 } else { 0.95 })
+    if m.arm == 1 {
+        let r = 25.0 + gap
+        s.quad(cx - r, cy - r, r * 2.0, r * 2.0, PALE, a, 3.0, 1.1, 0.0)
+    } else {
+        s.quad(cx - gap - 9.0, cy - 1.0, 9.0, 2.0, PALE, a, 0.0, 0.0, 0.0)
+        s.quad(cx + gap, cy - 1.0, 9.0, 2.0, PALE, a, 0.0, 0.0, 0.0)
+        s.quad(cx - 1.0, cy + gap, 2.0, 9.0, PALE, a, 0.0, 0.0, 0.0)
+        if m.arm == 0 { s.quad(cx - 1.0, cy - gap - 9.0, 2.0, 9.0, PALE, a, 0.0, 0.0, 0.0) }
+    }
+    s.quad(cx - 2.0, cy - 2.0, 4.0, 4.0, RED, if m.arm == 0 { 1.0 - m.aim * 0.4 } else { 0.9 }, 4.0, 0.0, 0.0)
+    if g.marker > 0.0 {
+        let r: f32 = if g.marker_kill { 26.0 } else { 18.0 }
+        s.quad(cx - r, cy - r, r * 2.0, r * 2.0, if g.marker_kill { RED } else { PALE }, clampf(g.marker * 8.0, 0.0, 1.0), 7.0, 0.0, 0.0)
+    }
+    if m.reload > 0.0 {
+        let k = 1.0 - m.reload / arm(m.arm).reload
+        s.quad(cx - 45.0, cy + 46.0, 90.0, 5.0, INK, 0.7, 0.0, 0.0, 0.0)
+        s.quad(cx - 45.0, cy + 46.0, 90.0 * k, 5.0, RED, 1.0, 0.0, 0.0, 0.0)
+    }
+}
+
+fn Scene.vitals(mut s: Scene, g: Game, m: Man, h: f32) {
+    let y = h - 160.0
+    s.quad(0.0, y + 8.0, 330.0, 124.0, INK, 0.62, 6.0, 1.0, 0.0)
+    // The bag hangs from two ports.
+    s.quad(53.0, y - 9.0, 7.0, 14.0, PALE, 0.9, 0.0, 0.0, 0.0)
+    s.quad(76.0, y - 9.0, 7.0, 14.0, PALE, 0.9, 0.0, 0.0, 0.0)
+    s.quad(26.0, y, 84.0, 124.0, v3(0.78, 0.03, 0.04), 1.0, 2.0, clampf(m.hp / FULL, 0.0, 1.0), 0.0)
+    s.text("${(maxf(m.hp, 1.0) + 0.5).to_u64()}", 126.0, y + 32.0, 40.0, if m.hp < 35.0 { RED } else { PALE }, 1.0, .Left)
+    s.text("BLOOD", 128.0, y + 82.0, 11.0, PALE, 0.65, .Left)
+    for i in 0..3 {
+        let x = 128.0 + i.to_f32() * 23.0
+        s.quad(x, y + 98.0, 17.0, 22.0, if i < m.bags { RED } else { PALE }, if i < m.bags { 1.0 } else { 0.18 }, 5.0, 0.0, 0.0)
+    }
+    if g.rush_ready { s.text("F: TRANSFUSION", 128.0, y + 10.0, 12.0, RED, 0.65 + 0.35 * sinf(g.time * 7.0), .Left) }
+    if !g.rush_ready && m.streak % RUSH_AT > 0 { s.text("STREAK ${m.streak}", 128.0, y + 10.0, 12.0, PALE, 0.7, .Left) }
+}
+
+fn Scene.weapon(mut s: Scene, m: Man, w: f32, h: f32) {
+    let y = h - 128.0
+    s.quad(w - 380.0, y - 6.0, 380.0, 104.0, INK, 0.62, 6.0, -1.0, 0.0)
+    let a = arm(m.arm)
+    let n = m.ammo[m.arm]
+    s.text(arm_name(m.arm), w - 28.0, y + 4.0, 15.0, PALE, 0.9, .Right)
+    s.text("/${a.mag}", w - 28.0, y + 44.0, 19.0, PALE, 0.55, .Right)
+    s.text("$n", w - 34.0 - text_width("/${a.mag}", 19.0), y + 28.0, 44.0, if n * 4 <= a.mag { RED } else { PALE }, 1.0, .Right)
+    for i in 0..ARMS {
+        let x = w - 28.0 - 24.0 * (ARMS - i).to_f32()
+        s.text("${i + 1}", x + 16.0, y + 82.0, 10.0, if i == m.arm { RED } else { PALE }, if i == m.arm { 1.0 } else { 0.4 }, .Right)
+    }
+}
+
+fn Scene.scoreboard(mut s: Scene, g: Game, w: f32, h: f32) {
+    let won = g.score[0] >= g.score[1]
+    s.quad(0.0, 0.0, w, h, INK, 0.55, 0.0, 0.0, 0.0)
+    s.quad(0.0, 0.0, w, 90.0, v3(0.5, 0.01, 0.02), 0.95, 8.0, 0.0, 0.0)
+    let top = maxf(h * 0.5 - 250.0, 96.0)
+    s.text(if won { "ARTERIAL VICTORY" } else { "BLED DRY" }, w * 0.5, top, minf(54.0, w / 14.0), if won { RED } else { BLUE }, 1.0, .Centre)
+    s.text("${g.score[0]} - ${g.score[1]}", w * 0.5, top + 76.0, 26.0, PALE, 1.0, .Centre)
+    for t in 0..2 {
+        let x = w * 0.5 + (if t == 0 { -318.0 } else { 18.0 })
+        s.text(if t == 0 { "ARTERIAL" } else { "VENOUS" }, x, top + 132.0, 14.0, team_ink(t), 1.0, .Left)
+        s.text("K", x + 232.0, top + 132.0, 12.0, PALE, 0.6, .Right)
+        s.text("D", x + 292.0, top + 132.0, 12.0, PALE, 0.6, .Right)
+        for i in 0..SQUAD {
+            let m = g.men[t * SQUAD + i]
+            let y = top + 162.0 + i.to_f32() * 32.0
+            let you = t == 0 && i == 0
+            s.quad(x - 10.0, y - 8.0, 312.0, 29.0, if you { v3(0.45, 0.03, 0.03) } else { INK }, 0.65, 0.0, 0.0, 0.0)
+            s.text(man_name(t * SQUAD + i), x, y, 13.0, PALE, 1.0, .Left)
+            s.text("${m.kills}", x + 232.0, y, 13.0, PALE, 1.0, .Right)
+            s.text("${m.deaths}", x + 292.0, y, 13.0, PALE, 0.8, .Right)
+        }
+    }
+}

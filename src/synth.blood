@@ -1,0 +1,163 @@
+/// Every sound in the game is synthesised here when it loads: no samples, no files.
+namespace bloodofduty
+
+pub const RATE: u64 = 44100
+pub const SOUNDS: u64 = 21
+/// The looping bed of heartbeat and drone sits after the one-shot sounds.
+pub const AMBIENCE: u64 = 20
+
+pub fn Sound.id(s: Sound) -> u64 {
+    match s {
+        .Knuckle => 0, .Scatter => 1, .Cannon => 2, .Splat => 3, .Burst => 4, .Slap => 5, .Swing => 6,
+        .Tick => 7, .Kill => 8, .Pop => 9, .Reload => 10, .Step => 11, .Jump => 12, .Heal => 13,
+        .Hurt => 14, .Siren => 15, .Empty => 16, .Squeak => 17, .Win => 18, .Lose => 19,
+    }
+}
+
+/// One layer of a sound: a swept tone and filtered noise, each with its own decay.
+@derive(Copy)
+struct Layer {
+    at: f32 = 0.0
+    dur: f32
+    /// The tone glides from `hz` to `to` at rate `glide`.
+    hz: f32 = 100.0
+    to: f32 = 50.0
+    glide: f32 = 20.0
+    tone: f32 = 0.0
+    tone_fade: f32 = 20.0
+    hiss: f32 = 0.0
+    hiss_fade: f32 = 20.0
+    /// Low-pass amount for the noise: 1 is open, near 0 is muffled.
+    cut: f32 = 0.5
+    /// Gargle: how fast and how deeply the layer flutters.
+    wet: f32 = 0.0
+    wet_hz: f32 = 30.0
+    rise: f32 = 0.001
+}
+
+fn lay(mut out: Vec<f32>, l: Layer, seed: u64) {
+    let r = Rng.new(seed)
+    let rate = RATE.to_f32()
+    let start = (l.at * rate).to_u64()
+    let n = (l.dur * rate).to_u64()
+    while out.len() < start + n { out.push(0.0) }
+    let phase: f32 = 0.0
+    let low: f32 = 0.0
+    let low2: f32 = 0.0
+    let flutter: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / rate
+        let hz = l.to + (l.hz - l.to) * std.f32.exp(-l.glide * t)
+        phase += hz / rate
+        if phase > 1.0 { phase -= 1.0 }
+        let tone = sinf(phase * TAU)
+        low += (r.range(-1.0, 1.0) - low) * l.cut
+        low2 += (low - low2) * l.cut
+        flutter += (r.range(-1.0, 1.0) - flutter) * l.wet_hz / rate * 6.0
+        let gargle = 1.0 - l.wet + l.wet * (0.5 + 0.5 * sinf(t * l.wet_hz * TAU + flutter * 60.0))
+        let up = minf(t / l.rise, 1.0) * minf((l.dur - t) * 200.0, 1.0)
+        let v = tone * l.tone * std.f32.exp(-l.tone_fade * t) + low2 * l.hiss * std.f32.exp(-l.hiss_fade * t) * gargle
+        out[start + i] += v * up
+    }
+}
+
+/// Synthesises sound number `k` as mono samples at `RATE`.
+pub fn synth(k: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    match k {
+        0 => {
+            // Knuckler: a dry crack over a wet thump.
+            lay(mut v, Layer { dur: 0.20, hz: 330.0, to: 58.0, glide: 42.0, tone: 0.9, tone_fade: 24.0, hiss: 1.7, hiss_fade: 48.0, cut: 0.62 }, 1)
+            lay(mut v, Layer { at: 0.012, dur: 0.16, hiss: 1.4, hiss_fade: 26.0, cut: 0.16, wet: 0.7, wet_hz: 46.0 }, 2)
+        }
+        1 => {
+            lay(mut v, Layer { dur: 0.42, hz: 210.0, to: 38.0, glide: 22.0, tone: 1.2, tone_fade: 11.0, hiss: 2.2, hiss_fade: 17.0, cut: 0.42 }, 3)
+            lay(mut v, Layer { at: 0.02, dur: 0.34, hiss: 1.9, hiss_fade: 12.0, cut: 0.12, wet: 0.8, wet_hz: 28.0 }, 4)
+            lay(mut v, Layer { at: 0.36, dur: 0.07, hz: 900.0, to: 500.0, tone: 0.16, tone_fade: 60.0, hiss: 0.7, hiss_fade: 70.0, cut: 0.7 }, 5)
+        }
+        2 => {
+            lay(mut v, Layer { dur: 0.6, hz: 130.0, to: 34.0, glide: 9.0, tone: 1.5, tone_fade: 7.0, hiss: 1.2, hiss_fade: 13.0, cut: 0.10 }, 6)
+            lay(mut v, Layer { at: 0.03, dur: 0.4, hiss: 1.1, hiss_fade: 9.0, cut: 0.22, wet: 0.9, wet_hz: 18.0 }, 7)
+        }
+        3 => lay(mut v, Layer { dur: 0.19, hz: 240.0, to: 70.0, glide: 30.0, tone: 0.35, tone_fade: 34.0, hiss: 2.0, hiss_fade: 22.0, cut: 0.2, wet: 0.85, wet_hz: 58.0 }, 8),
+        4 => {
+            lay(mut v, Layer { dur: 1.1, hz: 105.0, to: 26.0, glide: 6.0, tone: 1.8, tone_fade: 4.0, hiss: 2.4, hiss_fade: 5.5, cut: 0.12 }, 9)
+            lay(mut v, Layer { at: 0.05, dur: 1.0, hiss: 1.6, hiss_fade: 4.0, cut: 0.3, wet: 0.95, wet_hz: 21.0 }, 10)
+        }
+        5 => {
+            lay(mut v, Layer { dur: 0.10, hiss: 3.0, hiss_fade: 60.0, cut: 0.5 }, 11)
+            lay(mut v, Layer { dur: 0.42, hz: 170.0, to: 60.0, glide: 16.0, tone: 0.9, tone_fade: 12.0, hiss: 1.6, hiss_fade: 11.0, cut: 0.12, wet: 0.9, wet_hz: 17.0 }, 12)
+        }
+        6 => lay(mut v, Layer { dur: 0.26, hiss: 1.4, hiss_fade: 7.0, cut: 0.14, rise: 0.09 }, 13),
+        7 => lay(mut v, Layer { dur: 0.06, hz: 1500.0, to: 900.0, glide: 40.0, tone: 0.8, tone_fade: 65.0, hiss: 0.5, hiss_fade: 90.0, cut: 0.8 }, 14),
+        8 => {
+            lay(mut v, Layer { dur: 0.12, hz: 1150.0, to: 700.0, glide: 20.0, tone: 0.7, tone_fade: 26.0 }, 15)
+            lay(mut v, Layer { at: 0.07, dur: 0.24, hz: 560.0, to: 240.0, glide: 14.0, tone: 0.8, tone_fade: 15.0, hiss: 1.0, hiss_fade: 16.0, cut: 0.2, wet: 0.8, wet_hz: 34.0 }, 16)
+        }
+        9 => {
+            lay(mut v, Layer { dur: 0.16, hz: 420.0, to: 70.0, glide: 26.0, tone: 1.1, tone_fade: 18.0, hiss: 1.8, hiss_fade: 26.0, cut: 0.34 }, 17)
+            lay(mut v, Layer { at: 0.04, dur: 0.75, hiss: 2.2, hiss_fade: 6.0, cut: 0.15, wet: 0.95, wet_hz: 25.0 }, 18)
+        }
+        10 => {
+            lay(mut v, Layer { dur: 0.05, hz: 700.0, to: 420.0, tone: 0.3, tone_fade: 60.0, hiss: 1.0, hiss_fade: 80.0, cut: 0.6 }, 19)
+            lay(mut v, Layer { at: 0.22, dur: 0.22, hiss: 1.1, hiss_fade: 15.0, cut: 0.16, wet: 0.9, wet_hz: 40.0 }, 20)
+            lay(mut v, Layer { at: 0.50, dur: 0.06, hz: 980.0, to: 500.0, tone: 0.4, tone_fade: 60.0, hiss: 1.1, hiss_fade: 70.0, cut: 0.7 }, 21)
+        }
+        11 => lay(mut v, Layer { dur: 0.12, hz: 120.0, to: 60.0, tone: 0.5, tone_fade: 40.0, hiss: 1.4, hiss_fade: 32.0, cut: 0.13, wet: 0.7, wet_hz: 62.0 }, 22),
+        12 => lay(mut v, Layer { dur: 0.18, hz: 110.0, to: 230.0, glide: 12.0, tone: 0.5, tone_fade: 18.0, hiss: 0.9, hiss_fade: 18.0, cut: 0.15, wet: 0.6 }, 23),
+        13 => for i in 0..5 {
+            let k = i.to_f32()
+            lay(mut v, Layer { at: k * 0.09, dur: 0.16, hz: 190.0 + 55.0 * k, to: 330.0 + 80.0 * k, glide: 22.0, tone: 0.7, tone_fade: 15.0, hiss: 0.5, hiss_fade: 20.0, cut: 0.1, wet: 0.9, wet_hz: 30.0 }, 24 + i)
+        },
+        14 => lay(mut v, Layer { dur: 0.3, hz: 150.0, to: 52.0, glide: 15.0, tone: 1.3, tone_fade: 13.0, hiss: 1.1, hiss_fade: 20.0, cut: 0.1, wet: 0.5 }, 30),
+        15 => for i in 0..3 {
+            let k = i.to_f32() * 0.42
+            lay(mut v, Layer { at: k, dur: 0.40, hz: 330.0, to: 640.0, glide: 7.0, tone: 0.55, tone_fade: 1.5, rise: 0.02 }, 31)
+            lay(mut v, Layer { at: k, dur: 0.40, hz: 334.0, to: 961.0, glide: 7.0, tone: 0.22, tone_fade: 1.5, rise: 0.02 }, 32)
+        },
+        16 => lay(mut v, Layer { dur: 0.05, hz: 420.0, to: 260.0, tone: 0.5, tone_fade: 70.0, hiss: 0.8, hiss_fade: 90.0, cut: 0.5 }, 33),
+        17 => lay(mut v, Layer { dur: 0.11, hz: 380.0, to: 820.0, glide: 30.0, tone: 0.6, tone_fade: 28.0, hiss: 0.6, hiss_fade: 40.0, cut: 0.2 }, 34),
+        18 => for i in 0..4 {
+            let f = [147.0f32, 220.0, 294.0, 440.0][i]
+            lay(mut v, Layer { at: i.to_f32() * 0.17, dur: 1.5 - i.to_f32() * 0.17, hz: f, to: f, tone: 0.5, tone_fade: 2.4, rise: 0.01 }, 35)
+            lay(mut v, Layer { at: i.to_f32() * 0.17, dur: 0.3, hz: 90.0, to: 45.0, tone: 0.8, tone_fade: 14.0 }, 36)
+        },
+        19 => for i in 0..4 {
+            let f = [220.0f32, 208.0, 165.0, 98.0][i]
+            lay(mut v, Layer { at: i.to_f32() * 0.3, dur: 1.2, hz: f, to: f * 0.94, glide: 2.0, tone: 0.55, tone_fade: 2.6, rise: 0.02 }, 37)
+        },
+        _ => ambience(mut v),
+    }
+    level(mut v, if k == AMBIENCE { 0.55 } else { 0.92 })
+    v
+}
+
+/// Eight seconds that loop: a low chord that breathes, and a heart beating under it.
+fn ambience(mut v: Vec<f32>) {
+    let n = RATE * 8
+    let rate = RATE.to_f32()
+    for i in 0..n {
+        let t = i.to_f32() / rate
+        // Whole cycles in eight seconds, so the loop has no seam.
+        let breath = 0.6 + 0.4 * sinf(t * TAU / 8.0)
+        let a = sinf(t * TAU * 41.0) * 0.5 + sinf(t * TAU * 61.5) * 0.28 + sinf(t * TAU * 82.125) * 0.16 * breath
+        let b = sinf(t * TAU * 123.25) * 0.05 * (1.0 - breath) + sinf(t * TAU * 164.0) * 0.03 * breath
+        v.push((a + b) * 0.35 * breath)
+    }
+    for beat in 0..8 {
+        let at = beat.to_f32()
+        lay(mut v, Layer { at, dur: 0.26, hz: 78.0, to: 40.0, glide: 20.0, tone: 0.95, tone_fade: 14.0, rise: 0.006 }, 40)
+        lay(mut v, Layer { at: at + 0.24, dur: 0.24, hz: 66.0, to: 36.0, glide: 20.0, tone: 0.65, tone_fade: 16.0, rise: 0.006 }, 41)
+    }
+    v.truncate(n)
+}
+
+/// Rounds off peaks, then scales the loudest sample to `peak`.
+fn level(mut v: Vec<f32>, peak: f32) {
+    let top: f32 = 0.0001
+    for x in mut v {
+        x = std.f32.tanh(x * 1.2)
+        top = maxf(top, std.f32.abs(x))
+    }
+    for x in mut v { x = x * peak / top }
+}

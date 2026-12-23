@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood of Duty</title>
+<meta name="description" content="A five-a-side shooter where everyone is made of blood and every gun is loaded with body parts. Free, in your browser, written in Blood.">
+<meta name="theme-color" content="#14060a">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Blood of Duty">
+<meta property="og:description" content="Everyone is made of blood. Every gun is loaded with body parts. Play it in your browser.">
+<meta property="og:url" content="https://nearbycoder.github.io/blood-of-duty/">
+<meta property="og:image" content="https://nearbycoder.github.io/blood-of-duty/assets/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A soldier made of purple blood about to be hit with a blood bag">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://nearbycoder.github.io/blood-of-duty/">
+<link rel="icon" href="assets/icon.svg">
+<link rel="preload" href="assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<main>
+
+<section class="hero" id="hero">
+  <img class="scene" src="assets/hero.webp" width="1280" height="720" alt="" fetchpriority="high">
+  <div class="label tag">
+    <svg class="bars" viewBox="0 0 239 40" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0h1v40h-1zM4 0h1v40h-1zM6 0h3v40h-3zM10 0h3v40h-3zM14 0h1v40h-1zM16 0h1v40h-1zM18 0h3v40h-3zM22 0h1v40h-1zM26 0h1v40h-1zM28 0h3v40h-3zM32 0h1v40h-1zM34 0h3v40h-3zM38 0h1v40h-1zM40 0h1v40h-1zM44 0h3v40h-3zM48 0h3v40h-3zM52 0h1v40h-1zM54 0h3v40h-3zM58 0h1v40h-1zM62 0h1v40h-1zM64 0h3v40h-3zM68 0h1v40h-1zM70 0h3v40h-3zM74 0h1v40h-1zM78 0h1v40h-1zM80 0h1v40h-1zM82 0h1v40h-1zM84 0h3v40h-3zM90 0h1v40h-1zM92 0h3v40h-3zM96 0h1v40h-1zM100 0h3v40h-3zM104 0h1v40h-1zM106 0h3v40h-3zM110 0h1v40h-1zM112 0h3v40h-3zM116 0h1v40h-1zM118 0h3v40h-3zM122 0h1v40h-1zM126 0h1v40h-1zM128 0h1v40h-1zM130 0h3v40h-3zM134 0h3v40h-3zM140 0h1v40h-1zM142 0h1v40h-1zM144 0h1v40h-1zM148 0h3v40h-3zM152 0h1v40h-1zM154 0h3v40h-3zM158 0h1v40h-1zM160 0h1v40h-1zM162 0h1v40h-1zM164 0h3v40h-3zM170 0h1v40h-1zM172 0h3v40h-3zM176 0h3v40h-3zM182 0h1v40h-1zM184 0h1v40h-1zM186 0h1v40h-1zM188 0h3v40h-3zM192 0h1v40h-1zM194 0h1v40h-1zM196 0h3v40h-3zM200 0h3v40h-3zM206 0h1v40h-1zM208 0h1v40h-1zM212 0h3v40h-3zM216 0h3v40h-3zM220 0h1v40h-1zM222 0h1v40h-1zM224 0h1v40h-1zM228 0h1v40h-1zM230 0h3v40h-3zM234 0h3v40h-3zM238 0h1v40h-1z"/></svg>
+    <h1><span>Blood</span> <span>of Duty</span></h1>
+    <p class="what">A five-a-side shooter where everyone is made of blood and every gun is loaded with body parts.</p>
+    <div class="give">
+      <a class="play" href="play/">Play in your browser</a>
+      <p>Free, nothing to install. Needs a computer with a mouse, a keyboard and a WebGPU browser.</p>
+    </div>
+    <p class="live" id="live" hidden>That is the game running behind this label. Ten bots, live.</p>
+  </div>
+</section>
+
+<section class="squads" aria-label="The two squads">
+  <article class="squad arterial">
+    <img src="assets/arterial.webp" width="1600" height="900" loading="lazy" alt="A glossy bright red soldier with huge glowing eyes, a bandage headband and a rifle made of bones">
+    <div><h2>Arterial</h2><p>Bright, full of oxygen and on your side. Mostly.</p></div>
+  </article>
+  <article class="squad venous">
+    <img src="assets/venous.webp" width="1600" height="900" loading="lazy" alt="A dark purple soldier crouching beside a blood fridge with a bone rifle raised">
+    <div><h2>Venous</h2><p>Dark, spent and on the way back to the heart. Yours.</p></div>
+  </article>
+</section>
+
+<section class="guns" aria-labelledby="guns-h">
+  <input type="radio" name="gun" id="g1" checked><input type="radio" name="gun" id="g2"><input type="radio" name="gun" id="g3">
+  <div class="shots">
+    <img src="assets/knuckler.webp" width="1600" height="900" loading="lazy" alt="First-person view down the Knuckler, a rifle with a barrel of finger bones, firing at a purple soldier">
+    <img src="assets/optic.webp" width="1600" height="900" loading="lazy" alt="First-person view of the Optic Nerve, a double-barrelled shotgun with eyeballs stuck to its side">
+    <img src="assets/aorta.webp" width="1600" height="900" loading="lazy" alt="First-person view of the Aorta Cannon, a ribbed launcher, with a heart leaving the barrel">
+  </div>
+  <div class="label rack">
+    <h2 id="guns-h">Loaded with body parts</h2>
+    <div class="pick">
+      <label for="g1"><kbd>1</kbd> The Knuckler</label>
+      <label for="g2"><kbd>2</kbd> Optic Nerve</label>
+      <label for="g3"><kbd>3</kbd> Aorta Cannon</label>
+    </div>
+    <div class="spec">
+      <div><p>A rifle that spits finger bones, about ten a second.</p>
+        <dl><div><dt>Magazine</dt><dd>32 knuckles</dd></div><div><dt>Good for</dt><dd>Most problems</dd></div><div><dt>Kill feed says</dt><dd>Knuckled</dd></div></dl></div>
+      <div><p>A scattergun packed with eyeballs. They bounce, so mind the walls.</p>
+        <dl><div><dt>Magazine</dt><dd>6 shells, 9 eyes each</dd></div><div><dt>Good for</dt><dd>Corners</dd></div><div><dt>Kill feed says</dt><dd>Eyeballed</dd></div></dl></div>
+      <div><p>Lobs a living heart. It lands, and then it bursts.</p>
+        <dl><div><dt>Magazine</dt><dd>3 hearts</dd></div><div><dt>Good for</dt><dd>Groups</dd></div><div><dt>Kill feed says</dt><dd>Heartbroke</dd></div></dl></div>
+    </div>
+  </div>
+</section>
+
+<section class="bags">
+  <h2>When you run out of parts, use the bag</h2>
+  <figure class="slap"><img src="assets/slap.webp" width="1600" height="900" loading="lazy" alt="Two soldiers swinging full blood bags at each other, one red, one purple"></figure>
+  <ul>
+    <li><h3>Slap <kbd>V</kbd></h3><p>A full bag to the face takes three quarters of someone's blood and sends them flying.</p></li>
+    <li><h3>Throw <kbd>G</kbd></h3><p>It bounces, it settles, it goes off. Everything nearby changes colour.</p></li>
+    <li><h3>Drink</h3><p>Run over a loose bag to top yourself up. You are the health bar.</p></li>
+  </ul>
+  <figure class="rain"><img src="assets/transfusion.webp" width="1600" height="900" loading="lazy" alt="Blood bags bursting around a giant tank of blood in the middle of the arena">
+    <figcaption><h3>Transfusion <kbd>F</kbd></h3><p>Take five in one life and sixteen bags fall out of the sky wherever you are looking.</p></figcaption></figure>
+</section>
+
+<section class="made">
+  <div class="why">
+    <h2>Written in Blood. Literally.</h2>
+    <p><a href="https://blood-lang.org/">Blood</a> is a programming language. The rules, the bots, every soldier's pose, the arena, the heads-up display and all the sound effects are Blood, compiled to one WebAssembly file.</p>
+    <p>There are no model, texture or audio files in the game. It works everything out as it goes.</p>
+    <p>WebGPU does the drawing with shaders written in WGSL. A small JavaScript file carries your mouse in and the picture out.</p>
+    <dl>
+      <div><dt>The whole game module</dt><dd>214 KB</dd></div>
+      <div><dt>Lines of Blood</dt><dd>2,665</dd></div>
+      <div><dt>Libraries used</dt><dd>None</dd></div>
+    </dl>
+    <p><a href="https://github.com/nearbycoder/blood-of-duty">Read the source on GitHub</a></p>
+  </div>
+  <figure class="code">
+    <figcaption>src/game.blood, trimmed: the part where you hit someone with a bag</figcaption>
+    <pre tabindex="0"><code><i>/// Everyone hostile within reach and roughly ahead</i>
+<i>/// gets a faceful of blood bag.</i>
+<b>fn</b> Game.land_slap(<b>mut</b> g: Game, i: u64) {
+    <b>let</b> m = g.men[i]
+    <b>let</b> v = m.view()
+    <b>for</b> j <b>in</b> 0..MEN {
+        <b>let</b> o = g.men[j]
+        <b>if</b> !o.alive || o.team == m.team { <b>continue</b> }
+        <b>let</b> to = o.chest().sub(m.eye())
+        <b>if</b> to.len() &lt; 2.6 &amp;&amp; to.norm().dot(v.f) &gt; 0.55
+            &amp;&amp; g.world.clear(m.eye(), o.chest()) {
+            g.say(.Slap, o.pos, 1.0)
+            g.spill(o.chest(), v.f.scale(5.0), 22, m.team)
+            g.wound(j, 75.0, i, .Slap, v.f)
+        }
+    }
+}</code></pre>
+  </figure>
+</section>
+
+<section class="ward">
+  <img class="scene" src="assets/ward.webp" width="1600" height="900" loading="lazy" alt="The arena from above: a tank of blood on a tiled plinth, ringed by barricades of stacked blood bags">
+  <div class="label">
+    <h2>Ward 9 needs donors</h2>
+    <p>First squad to sixty wins. You have eight minutes.</p>
+    <a class="play" href="play/">Play in your browser</a>
+    <dl class="keys">
+      <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
+      <div><dt><kbd>Shift</kbd></dt><dd>Sprint</dd></div>
+      <div><dt><kbd>Space</kbd></dt><dd>Jump</dd></div>
+      <div><dt><kbd>C</kbd></dt><dd>Crouch</dd></div>
+      <div><dt><kbd>Click</kbd></dt><dd>Fire</dd></div>
+      <div><dt><kbd>Right click</kbd></dt><dd>Aim</dd></div>
+      <div><dt><kbd>R</kbd></dt><dd>Reload</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
+    </dl>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Blood of Duty is an independent project. It is not affiliated with or endorsed by Activision or the makers of Call of Duty, and uses none of their work.</p>
+  <p><a href="https://github.com/nearbycoder/blood-of-duty">GitHub</a> <a href="https://blood-lang.org/">Blood</a> <a href="https://t3.codes">Created in T3 Code</a> <a href="assets/archivo-LICENSE.txt">Font licence</a></p>
+</footer>
+<script type="module" src="site.js"></script>
+</body>
+</html>
