@@ -9,7 +9,7 @@ const INST = 24, MAN = 232, CAPS = 20, DECAL = 12, HUD = 12, PUFF = 12, RAIN = 3
 const INPUTS = 19, SOUNDS = 24, AMBIENCE = 23;
 /** The letters the display uses, in the order the game numbers them. */
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:!?-+/%'()";
-const SHADOW = 3072, HDR = 'rgba16float', GBUF = 'rgb10a2unorm', DEPTH = 'depth32float';
+const SHADOW = 3072, HDR = 'rgba16float', GBUF = 'rgb10a2unorm', DEPTH = 'depth32float', SHADE = 'depth16unorm';
 
 /** What the front page can ask the game to stage, numbered as in show.blood. */
 export const SHOW = { post: 0, clear: 1, shoot: 2, probe: 3, sky: 4, bags: 5, gun: 6, count: 7, fixed: 8 };
@@ -132,11 +132,11 @@ const FACES = [[[0, 0, -1], [0, 1, 0], [1, 0, 0]], [[0, 0, 1], [0, 1, 0], [-1, 0
 // The graphics setting, from the quickest to the prettiest. `inner` is how many pixels get shaded for each point of the page, `out` how many
 // the finished picture has, and `cost` roughly how long a frame takes next to the middle one. Then how hard each effect works.
 export const LOOKS = [
-  { inner: 0.5, out: 1, cost: 0.45, steps: [0, 0, 5, 2], sharp: 1, detail: 2.2 },
-  { inner: 0.67, out: 1, cost: 0.68, steps: [8, 4, 7, 3], sharp: 2, detail: 1.6 },
+  { inner: 0.5, out: 1, cost: 0.5, steps: [0, 0, 5, 2], sharp: 1, detail: 2.2 },
+  { inner: 0.67, out: 1, cost: 0.7, steps: [8, 4, 7, 3], sharp: 2, detail: 1.6 },
   { inner: 0.85, out: 1.25, cost: 1, steps: [12, 6, 9, 4], sharp: 4, detail: 1.2 },
-  { inner: 1.1, out: 1.5, cost: 1.6, steps: [18, 8, 12, 5], sharp: 4, detail: 1 },
-  { inner: 1.6, out: 2, cost: 2.9, steps: [24, 10, 14, 5], sharp: 8, detail: 0.7 },
+  { inner: 1.1, out: 1.5, cost: 1.4, steps: [18, 8, 12, 5], sharp: 4, detail: 1 },
+  { inner: 1.6, out: 2, cost: 2.6, steps: [24, 10, 14, 5], sharp: 8, detail: 0.7 },
 ];
 /** Milliseconds a frame may take on the graphics card. Sixty a second allows sixteen, but a laptop with no fan slows down once it is hot. */
 const BUDGET = 8;
@@ -144,7 +144,7 @@ const BUDGET = 8;
 const f32 = Math.fround, frac = (x) => f32(x - Math.floor(x));
 function speck2(x, y) { let a = frac(f32(x * 123.34)), b = frac(f32(y * 456.21)); const d = f32(f32(a * f32(a + 45.32)) + f32(b * f32(b + 45.32))); a = f32(a + d); b = f32(b + d); return frac(f32(a * b)); }
 function speck3(x, y, z) { let a = frac(f32(x * 0.1031)), b = frac(f32(y * 0.1031)), c = frac(f32(z * 0.1031)); const d = f32(f32(f32(a * f32(c + 31.32)) + f32(b * f32(b + 31.32))) + f32(c * f32(a + 31.32))); a = f32(a + d); b = f32(b + d); c = f32(c + d); return frac(f32(f32(a + b) * c)); }
-const STAINS = 48;
+const DROPS = 18, STAINS = 48, CLOUDS = 1024;
 const PROBE = [9, 4, 3], CUBE = 128, MAP = 512, LAYERS = 9;
 
 /** Owns the GPU: pipelines, buffers that grow on demand, and the frame graph. */
@@ -203,17 +203,18 @@ class Renderer {
       vertex: { module: o.module ?? main, entryPoint: vs },
       fragment: fs ? { module: o.module ?? main, entryPoint: fs, targets: o.targets ?? [{ format: o.format ?? HDR, blend: o.blend }] } : undefined,
       primitive: { topology: 'triangle-list', cullMode: o.cull ?? 'none' },
-      depthStencil: o.depth && { format: DEPTH, depthWriteEnabled: o.write ?? true, depthCompare: o.depth, depthBias: o.bias ?? 0, depthBiasSlopeScale: o.bias ? 1.5 : 0 },
+      depthStencil: o.depth && { format: o.sun ? SHADE : DEPTH, depthWriteEnabled: o.write ?? true, depthCompare: o.depth, depthBias: o.bias ?? 0, depthBiasSlopeScale: o.bias ? 1.5 : 0 },
     });
     const { small } = this, all = [{ format: HDR }, { format: GBUF }, { format: HDR }], solid = { depth: 'greater-equal', targets: all };
     const list = {
-      propShadow: make('prop_shadow', null, { depth: 'less', bias: 1 }),
-      manShadow: make('man_shadow', null, { depth: 'less', bias: 1 }),
+      propShadow: make('prop_shadow', null, { depth: 'less', bias: 1, sun: true }),
+      manShadow: make('man_shadow', null, { depth: 'less', bias: 1, sun: true }),
       sky: make('full_vs', 'sky_fs', { depth: 'greater-equal', write: false, targets: all }),
-      early: make('prop_depth', 'nothing', { depth: 'greater', targets: all.map((t) => ({ ...t, writeMask: 0 })) }),
       prop: make('prop_vs', 'prop_fs', solid),
       man: make('man_vs', 'man_fs', { ...solid, cull: 'front' }),
       decal: make('decal_vs', 'decal_fs', { depth: 'greater', write: false, targets: [{ format: HDR, blend: wets }, { format: GBUF, blend: wets }, { format: HDR, writeMask: 0 }] }),
+      cloud: make('full_vs', 'cloud_fs', { format: 'r16float' }),
+      half: make('full_vs', 'half_fs', { format: 'r16float' }),
       stain: make('full_vs', 'stain_fs', { format: 'r16float' }),
       ao: make('full_vs', 'ao_fs', { format: 'r8unorm' }),
       air: make('full_vs', 'air_fs'),
@@ -227,6 +228,8 @@ class Renderer {
       down: make('full_vs', 'down_fs', { format: small }),
       up: make('full_vs', 'up_fs', { format: small, blend: sum }),
       meter: make('full_vs', 'meter_fs', { format: 'r16float', blend: slow }),
+      lens: make('lens_vs', 'lens_fs', { format: 'r8unorm', blend: { color: { ...plus, operation: 'max' }, alpha: { ...plus, operation: 'max' } } }),
+      flood: make('full_vs', 'flood_fs', { format: 'r16float' }),
       post: make('full_vs', 'post_fs', { format: this.format }),
       hud: make('hud_vs', 'hud_fs', { format: this.format, blend: over }),
       paint: make('vs', 'paint', { module: boot, format: 'rgba8unorm' }),
@@ -241,7 +244,7 @@ class Renderer {
     this.repeats = Object.fromEntries([1, 2, 4, 8].map((maxAnisotropy) => [maxAnisotropy, d.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy })]));
     this.scatter();
     this.compare = d.createSampler({ magFilter: 'linear', minFilter: 'linear', compare: 'less-equal' });
-    [this.still, this.cast_] = [0, 1].map(() => d.createTexture({ size: [SHADOW, SHADOW], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST }));
+    [this.still, this.cast_] = [0, 1].map(() => d.createTexture({ size: [SHADOW, SHADOW], format: SHADE, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST }));
     this.shadow = this.cast_.createView();
     this.iris = this.texture([1, 1], 'r16float').createView();
     this.upload('uniforms', this.uni, GPUBufferUsage.UNIFORM);
@@ -294,13 +297,18 @@ class Renderer {
   }
   /** The random numbers behind all the noise. The grid is centred on nought, where the arena is. */
   scatter() {
-    const d = this.device, use = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, flat = new Uint8Array(256 * 256), deep = new Uint8Array(64 ** 3), at = (i, n) => (i < n / 2 ? i : i - n);
-    for (let y = 0, i = 0; y < 256; y++) for (let x = 0; x < 256; x++) flat[i++] = speck2(at(x, 256), at(y, 256)) * 255 + 0.5;
-    for (let z = 0, i = 0; z < 64; z++) for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) deep[i++] = speck3(at(x, 64), at(y, 64), at(z, 64)) * 255 + 0.5;
+    const d = this.device, use = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, flat = new Uint8Array(256 * 256), deep = new Uint8Array(64 ** 3), mid = (i, n) => (i < n / 2 ? i : i - n);
+    for (let y = 0, i = 0; y < 256; y++) for (let x = 0; x < 256; x++) flat[i++] = speck2(mid(x, 256), mid(y, 256)) * 255 + 0.5;
+    for (let z = 0, i = 0; z < 64; z++) for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) deep[i++] = speck3(mid(x, 64), mid(y, 64), mid(z, 64)) * 255 + 0.5;
     const dust = d.createTexture({ size: [256, 256], format: 'r8unorm', usage: use }), smoke = d.createTexture({ size: [64, 64, 64], dimension: '3d', format: 'r8unorm', usage: use });
     d.queue.writeTexture({ texture: dust }, flat, { bytesPerRow: 256 }, [256, 256]);
     d.queue.writeTexture({ texture: smoke }, deep, { bytesPerRow: 64, rowsPerImage: 64 }, [64, 64, 64]);
+    const levels = Math.log2(CLOUDS) - 1, t = this.texture([CLOUDS, CLOUDS], 'r16float', 1, levels), enc = d.createCommandEncoder(), at = (baseMipLevel) => t.createView({ baseMipLevel, mipLevelCount: 1 });
     this.noise = { 21: dust.createView(), 22: smoke.createView() };
+    this.clouds = t.createView();
+    this.once(enc, 'cloud', at(0), null, { 21: this.noise[21] });
+    for (let l = 1; l < levels; l++) this.once(enc, 'half', at(l), null, { 3: this.linear, 9: at(l - 1) });
+    d.queue.submit([enc.finish()]);
   }
   /** Normal, roughness and cavity maps for every material, with mip levels. */
   paintMaps() {
@@ -362,11 +370,11 @@ class Renderer {
           colorAttachments: [face(raw, f, 0), g, mv].map((view) => ({ view, loadOp: 'clear', storeOp: 'store' })),
           depthStencilAttachment: { view: depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
         });
-        this.bind(p, 'sky', '', { 0: 'uniforms', 17: this.repeats[1], 21: this.noise[21] });
+        this.bind(p, 'sky', '', { 0: 'uniforms', 17: this.repeats[1], 24: this.clouds });
         p.draw(3);
         for (let k = 0; k < MESHES; k++) {
           if (!n[k]) continue;
-          this.bind(p, 'prop', `probe${k}`, { 0: 'uniforms', ...slots, 4: `mesh${k}`, 5: `props${k}` });
+          this.bind(p, 'prop', `probe${k}`, { 0: 'uniforms', ...slots, 4: `mesh${k}`, 5: `props${k}`, 24: this.clouds });
           this.put(p, k, n[k]);
         }
         p.end();
@@ -408,9 +416,9 @@ class Renderer {
     this.canvas.height = H;
     this.targets = [];
     const add = (k, format = HDR, [x, y] = this.size) => { const t = this.texture([Math.max(1, Math.ceil(x / k)), Math.max(1, Math.ceil(y / k))], format); this.targets.push(t); return t.createView(); };
-    Object.assign(this, { scene: add(1), gbuf: add(1, GBUF), motion: add(1), depth: add(1, DEPTH), occlusion: add(2, 'r8unorm'), air: add(2), lit: add(1, this.small), smooth: [add(1, HDR, this.full), add(1, HDR, this.full)], tiles: add(16), final: add(1, this.small, this.full), bloom: [2, 4, 8, 16, 32, 64].map((k) => add(k, this.small, this.full)) });
+    Object.assign(this, { scene: add(1), gbuf: add(1, GBUF), motion: add(1), depth: add(1, DEPTH), occlusion: add(2, 'r8unorm'), air: add(2), lit: add(1, this.small), smooth: [add(1, HDR, this.full), add(1, HDR, this.full)], tiles: add(16), specks: add(2, 'r8unorm', this.full), run: add(2, 'r16float', this.full), final: add(1, this.small, this.full), bloom: [2, 4, 8, 16, 32, 64].map((k) => add(k, this.small, this.full)) });
     this.groups.clear();
-    this.fresh = true;
+    this.fresh = this.wiped = true;
   }
   /** Writes `data` to the named buffer, making a bigger one if it no longer fits. */
   upload(name, data, usage = GPUBufferUsage.STORAGE) {
@@ -540,30 +548,33 @@ class Renderer {
     }
     const dust = { 17: this.repeats[1], 21: this.noise[21] }; // what anything made of noise needs
     const enc = this.device.createCommandEncoder(), clear = (view) => ({ view, loadOp: 'clear', storeOp: 'store' });
-    this.shade(enc, n.men);
+    if (fresh || this.look > 2 || this.tick % 2) this.shade(enc, n.men); // on the quicker levels, shadows move every other frame
 
     const p = enc.beginRenderPass({
       colorAttachments: [this.scene, this.gbuf, this.motion].map(clear),
       depthStencilAttachment: { view: this.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
-    if (this.early) for (const [, k, c, first] of this.seen) {
-      this.bind(p, 'early', k, { 0: 'uniforms', 4: `mesh${k}`, 5: 'copies' });
-      this.put(p, k, c, first);
-    }
-    for (const [, k, c, first] of this.seen) {
-      this.bind(p, 'prop', k, { 0: 'uniforms', ...this.probe, 4: `mesh${k}`, 5: 'copies' });
-      this.put(p, k, c, first);
-    }
-    if (n.men) {
-      this.bind(p, 'man', '', { 0: 'uniforms', ...this.probe, 4: 'mesh0', 6: 'men', 13: 'past' });
-      this.put(p, 0, n.men);
-    }
-    this.bind(p, 'sky', '', { 0: 'uniforms', ...dust });
-    p.draw(3);
-    if (n.decals) {
-      this.bind(p, 'decal', '', { 0: 'uniforms', ...this.probe, 7: 'decals', 23: this.stains });
-      p.draw(6, n.decals);
-    }
+    const parts = {
+      props: () => {
+        for (const [, k, c, first] of this.seen) {
+          this.bind(p, 'prop', k, { 0: 'uniforms', ...this.probe, 24: this.clouds, 4: `mesh${k}`, 5: 'copies' });
+          this.put(p, k, c, first);
+        }
+      },
+      men: () => {
+        if (!n.men) return;
+        this.bind(p, 'man', '', { 0: 'uniforms', ...this.probe, 4: 'mesh0', 6: 'men', 13: 'past' });
+        this.put(p, 0, n.men);
+      },
+      sky: () => { this.bind(p, 'sky', '', { 0: 'uniforms', 17: this.repeats[1], 24: this.clouds }); p.draw(3); },
+      decals: () => {
+        if (!n.decals) return;
+        this.bind(p, 'decal', '', { 0: 'uniforms', ...this.probe, 7: 'decals', 23: this.stains });
+        p.draw(6, n.decals);
+      },
+    };
+    // Sky and stains come last, so that nothing already covered up gets shaded.
+    for (const k of ['props', 'men', 'sky', 'decals']) parts[k]();
     p.end();
 
     const full = (view, pipe, slots, { key = '', keep = false, after, fade } = {}) => {
@@ -579,7 +590,7 @@ class Renderer {
     full(this.lit, 'resolve', { 0: 'uniforms', 3: this.linear, 9: this.scene, 10: this.occlusion, 11: this.depth, 14: this.probe[14], 18: this.gbuf, 19: this.motion, 20: this.air }, {
       after: (f) => {
         if (!n.puffs) return;
-        this.bind(f, 'puff', '', { 0: 'uniforms', 1: this.shadow, 2: this.compare, 11: this.depth, 12: 'puffs', ...dust });
+        this.bind(f, 'puff', '', { 0: 'uniforms', 1: this.shadow, 2: this.compare, 11: this.depth, 12: 'puffs', ...dust, 24: this.clouds });
         f.draw(6, n.puffs);
       },
     });
@@ -593,12 +604,22 @@ class Renderer {
     m.draw(6, game.read(PLANE.uniforms)[63] > 0.02 ? RAIN : 1500);
     m.end();
 
+    // Blood on the lens, which most of the time there is none of.
+    const messy = this.uni[60] * 1.5 > 0.02, runny = this.uni[62] > 0.002;
+    if (messy || this.wiped) {
+      const f = enc.beginRenderPass({ colorAttachments: [clear(this.specks)] });
+      if (messy) { this.bind(f, 'lens', '', { 0: 'uniforms', 17: this.repeats[1], 21: this.noise[21] }); f.draw(6, DROPS); }
+      f.end();
+      this.wiped = messy;
+    }
+    if (runny) full(this.run, 'flood', { 0: 'uniforms', 17: this.repeats[1], 21: this.noise[21] });
+
     const b = this.bloom;
     full(b[0], 'bright', { 3: this.linear, 9: this.final });
     for (let k = 1; k < b.length; k++) full(b[k], 'down', { 3: this.linear, 9: b[k - 1] }, { key: k });
     full(this.iris, 'meter', { 3: this.linear, 9: b[3] }, { keep: !fresh, fade: fresh ? 1 : 0.035 });
     for (let k = b.length - 1; k > 0; k--) full(b[k - 1], 'up', { 3: this.linear, 9: b[k] }, { key: k, keep: true });
-    full(this.ctx.getCurrentTexture().createView(), 'post', { 0: 'uniforms', 3: this.linear, 9: this.final, 10: b[0], 20: this.iris, ...dust }, {
+    full(this.ctx.getCurrentTexture().createView(), 'post', { 0: 'uniforms', 3: this.linear, 9: this.final, 10: b[0], 20: this.iris, ...dust, 24: this.clouds, 25: this.specks, 26: this.run }, {
       after: (f) => {
         if (!n.hud) return;
         this.bind(f, 'hud', '', { 0: 'uniforms', 3: this.linear, 8: 'hud', 9: this.sheet, ...dust });
@@ -643,7 +664,7 @@ export class Engine {
     return engine;
   }
   constructor(canvas, game, gpu, most) {
-    Object.assign(this, { canvas, game, gpu, most, auto: true, squeeze: 1, late: 0, falls: 0, barred: [], since: 0, fps: 60, paused: false, last: 0 });
+    Object.assign(this, { canvas, game, gpu, most, auto: true, squeeze: 1, late: 0, falls: 0, barred: [], since: 0, idle: 0, fps: 60, paused: false, last: 0 });
     this.device = gpu.device;
   }
   /** Browsers only allow sound after a click, so the page calls this from one. */
@@ -679,7 +700,8 @@ export class Engine {
       const dt = Math.min((now - this.last) / 1000, 0.1);
       this.last = now;
       this.pace(dt);
-      this.frame(dt, poll(dt));
+      const input = poll(dt);
+      if (!this.paused || ++this.idle % 4 === 0) this.frame(dt, input); // nothing moves while paused, so there is no hurry
       after(this.game);
       requestAnimationFrame(step);
     };

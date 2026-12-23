@@ -62,6 +62,9 @@ struct Puff { pos: vec4f, col: vec4f, info: vec4f }
 @group(0) @binding(21) var dust: texture_2d<f32>; // random numbers on a grid, so that noise is one lookup and not a page of sums
 @group(0) @binding(22) var smoke: texture_3d<f32>;
 @group(0) @binding(23) var stains: texture_2d_array<f32>;
+@group(0) @binding(24) var clouds: texture_2d<f32>;
+@group(0) @binding(25) var specks: texture_2d<f32>; // blood on the lens
+@group(0) @binding(26) var sheet: texture_2d<f32>; // and running down it, behind the menus
 
 const PI = 3.14159265;
 const CAPS = 20u;
@@ -82,7 +85,18 @@ fn noise2(x: vec2f) -> f32 {
   let i = floor(x); var f = fract(x); f = f * f * (3. - 2. * f);
   return textureSampleLevel(dust, wrap, (i + f + .5) / 256., 0.).r;
 }
-fn fbm2(p: vec2f) -> f32 { return noise2(p) * .5 + noise2(p * 2.03 + 9.) * .25 + noise2(p * 4.1 + 3.) * .125 + noise2(p * 8.3) * .0625 + noise2(p * 16.7) * .03; }
+/// Five sizes of noise at once, added up beforehand into a sheet that repeats every 32.
+var<private> coarse: f32 = 0.; // which size of the sheet suits how far away this is
+fn fbm2(p: vec2f) -> f32 { return textureSampleLevel(clouds, wrap, p / 32., coarse).r; }
+@fragment fn half_fs(i: FullV) -> @location(0) vec4f { return textureSampleLevel(texa, lin, i.uv, 0.); }
+fn lap(x: vec2f, n: i32) -> f32 { // noise that repeats every `n`, a power of two
+  let i = vec2i(floor(x)); var f = fract(x); f = f * f * (3. - 2. * f); let m = n - 1;
+  let a = textureLoad(dust, i & vec2i(m), 0).r; let b = textureLoad(dust, (i + vec2i(1, 0)) & vec2i(m), 0).r; let c = textureLoad(dust, (i + vec2i(0, 1)) & vec2i(m), 0).r; let d = textureLoad(dust, (i + 1) & vec2i(m), 0).r;
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+@fragment fn cloud_fs(i: FullV) -> @location(0) vec4f {
+  let p = i.uv * 32.; return vec4f(lap(p, 32) * .5 + lap(p * 2. + 9., 64) * .25 + lap(p * 4. + 3., 128) * .125 + lap(p * 8., 256) * .0625 + lap(p * 16., 256) * .03, 0., 0., 1.);
+}
 
 fn clip(w: vec3f, vm: f32) -> vec4f {
   let v = w - u.cam.xyz; let d = dot(v, u.fwd.xyz); let near = u.fwd.w;
@@ -122,7 +136,7 @@ fn haze(d: vec3f) -> vec3f {
   return mix(q, dot(q, vec3f(.4, .4, .2)) * vec3f(1.75, .42, .34), u.more.w * .72); // the sky goes with the rain
 }
 fn sky(d: vec3f) -> vec3f {
-  let h = max(d.y, 0.); let q = d.xz / (h + .16); let t = u.cam.w * .012;
+  let h = max(d.y, 0.); let q = d.xz / (h + .16); let t = u.cam.w * .012; if (coarse == 0.) { coarse = max(log2(3.2 * u.up.w / u.screen.y / ((h + .16) * (h + .16)) * 32. * 1.3) - 1., 0.); }
   let a = fbm2(q * .7 + t); let b = fbm2(q * 1.9 - t * 1.6 + a * 2.2);
   let thick = smoothstep(.25, .75, a * .55 + b * .6);
   let sun = max(dot(d, u.sun.xyz), 0.);
@@ -269,7 +283,7 @@ const DRY = vec3f(.050, .009, .007);
   var s = Surf(i.col.rgb, normalize(i.n), 1. - i.mat.y * .8, 0., i.col.rgb * i.mat.z, 0., 0.);
   let an = abs(s.n); let side = an.y < .5; let onx = an.x > an.z;
   let q = select(select(w.xy, w.zy, onx), w.xz, !side); let dx = dpdx(q); let dy = dpdy(q); let fq = abs(dx) + abs(dy); let fine = saturate(1.3 - max(fq.x, fq.y) * 40.);
-  let grime = fbm2(q * .9 + 7.); var ao = 1.;
+  coarse = max(log2(max(fq.x, fq.y) * 32.) - 1., 0.); let grime = fbm2(q * .9 + 7.); var ao = 1.;
   // The face's own axes, for the maps; and the shape's, for things that turn.
   let tx = select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), side && onx); let ty = select(vec3f(0., 0., 1.), vec3f(0., 1., 0.), side);
   let lp = i.o * i.size; let lx = dpdx(lp); let ly = dpdy(lp); let own = mat3x3f(i.ax, i.ay, cross(i.ax, i.ay)); let kk = select(1., .5, i.mat.w > .5);
@@ -482,29 +496,43 @@ fn capsule(a: vec4f, b: vec4f, p: vec3f) -> vec2f {
 fn bare(id: u32, p: vec3f) -> f32 {
   if (men[id].wound.w > .5) { return .05; }
   var b = -1.; let cr = men[id].cr.xyz; let cu = men[id].cu.xyz; let cf = cross(cu, cr);
-  for (var i = 0; i < 8; i++) {
-    let h = men[id].holes[i]; if (h.w <= 0.) { break; } let o = p - h.xyz; if (dot(o, o) > h.w * h.w * 4.) { continue; }
+  for (var left = holed; left != 0u; left &= left - 1u) {
+    let i = firstTrailingBit(left); let h = men[id].holes[i]; let o = p - h.xyz; if (dot(o, o) > h.w * h.w * 4.) { continue; }
     let q = vec3f(dot(o, cr), dot(o, cu), dot(o, cf)) / h.w; let f = f32(i) * 2.1 + h.w * 90.;
     b = max(b, h.w * (1. + .20 * sin(q.x * 4.1 + f) * sin(q.y * 3.7 - f) * sin(q.z * 4.3 + 1.) + .13 * sin(q.x * 11. - f) * sin(q.y * 9. + f) - length(q)));
   }
   return b;
 }
+/// Which limbs (one bit each), head and chest this pixel's ray comes near enough to matter, and where along it.
+var<private> limbs: u32 = 0u; var<private> heady = false; var<private> chesty = false; var<private> holed: u32 = 0u;
+fn narrow(id: u32, ro: vec3f, rd: vec3f, px: f32, near: bool) -> vec2f {
+  var span = vec2f(1e5, -1e5); let slack = select(.070, .036, near);
+  for (var i = 0u; i < u32(men[id].info.x); i++) {
+    let a = men[id].caps[i * 2u]; let b = men[id].caps[i * 2u + 1u]; let oa = a.xyz - ro; let ba = b.xyz - a.xyz; let ta = dot(oa, rd); let tb = ta + dot(ba, rd);
+    let A = oa - rd * ta; let B = ba - rd * (tb - ta); let c = A + B * saturate(-dot(A, B) / max(dot(B, B), 1e-9)); let r = max(a.w, fract(b.w)) * 1.2 + slack + px * max(ta, tb) * 1.7;
+    if (dot(c, c) < r * r) { limbs |= 1u << i; span = vec2f(min(span.x, min(ta, tb) - r), max(span.y, max(ta, tb) + r)); }
+  }
+  let hd = men[id].head; if (hd.w > .5) { let o = hd.xyz - ro; let t = dot(o, rd); let c = o - rd * t; let r = .235 + px * t * 1.7; if (dot(c, c) < r * r) { heady = true; span = vec2f(min(span.x, t - r), max(span.y, t + r)); } }
+  let ch = men[id].chest; if (ch.w > .5) { let o = ch.xyz - men[id].cu.xyz * .06 - ro; let t = dot(o, rd); let c = o - rd * t; let r = .32 + px * t * 1.7; if (dot(c, c) < r * r) { chesty = true; span = vec2f(min(span.x, t - r), max(span.y, t + r)); } }
+  for (var i = 0u; i < 8u; i++) { let h = men[id].holes[i]; if (h.w <= 0.) { break; } let o = h.xyz - ro; let c = o - rd * dot(o, rd); if (dot(c, c) < (h.w * 2. + .06) * (h.w * 2. + .06)) { holed |= 1u << i; } }
+  return span;
+}
 fn shape(id: u32, p: vec3f) -> f32 {
-  var d = 1e5; let n = i32(men[id].info.x); let near = men[id].info.w > .5; let k = select(.045, .016, near); let s = men[id].info.y;
-  for (var i = 0; i < n; i++) {
-    let b = men[id].caps[i * 2 + 1]; var c = capsule(men[id].caps[i * 2], b, p).x; let m = floor(b.w);
+  var d = 1e5; let near = men[id].info.w > .5; let k = select(.045, .016, near); let s = men[id].info.y;
+  for (var left = limbs; left != 0u; left &= left - 1u) {
+    let i = firstTrailingBit(left); let b = men[id].caps[i * 2 + 1]; var c = capsule(men[id].caps[i * 2], b, p).x; let m = floor(b.w);
     if (m == 5.) { c += .010 * sin(p.x * 91. + s) * sin(p.y * 83.) * sin(p.z * 97. + s); }
     if (m == 1. && !near) { let a = men[id].caps[i * 2].xyz; let y = length(p - a); c += .0022 * sin(y * 61. + 5. * sin(p.x * 33. + p.z * 29. + s)) * smoothstep(.0, .08, y); }
     if (m == 3. || m == 4.) { d = smin(d, c, .008); } else { d = smin(d, c, k); }
   }
   if (!near) { d += .0035 * sin(p.x * 43. + s) * sin(p.y * 37. - s) * sin(p.z * 41.); }
-  let hd = men[id].head; var gone = -1.; var lift = 0.; if (d < .03 || (hd.w > .5 && dot(p - hd.xyz, p - hd.xyz) < .03)) { let e = bare(id, p); gone = smoothstep(-.001, .004, e); lift = exp(-abs(e + .0025) * 260.) * select(.0045, .0020, near); d += select(.0065, .0028, near) * gone - lift; } // the edge curls up
-  if (hd.w > .5) {
+  let hd = men[id].head; var gone = -1.; var lift = 0.; if (d < .03 || (heady && dot(p - hd.xyz, p - hd.xyz) < .03)) { let e = bare(id, p); gone = smoothstep(-.001, .004, e); lift = exp(-abs(e + .0025) * 260.) * select(.0045, .0020, near); d += select(.0065, .0028, near) * gone - lift; } // the edge curls up
+  if (heady) {
     let hr = men[id].hr.xyz; let hf = men[id].hf.xyz; let q = into(p, hd.xyz, hr, cross(hr, hf), hf); let l = length(q - vec3f(0., .02, 0.));
     if (l > .27) { d = min(d, l - .19); } else { d = smin(d, min(skull(q, hd.w > 2.5), face(q, hd.w > 2.5) + .03 * max(gone, 0.) - lift), .014); d = min(d, min(eyes(q), teeth(q))); if (hd.w < 1.5) { d = min(d, helmet(q)); } }
   }
   let ch = men[id].chest;
-  if (ch.w > .5) {
+  if (chesty) {
     let cr = men[id].cr.xyz; let cu = men[id].cu.xyz; let q = into(p, ch.xyz, cr, cu, cross(cu, cr)); let l = length(q + vec3f(0., .06, 0.));
     if (l > .40) { d = min(d, l - .30); } else { d = min(d, carrier(q)); }
   }
@@ -519,27 +547,28 @@ struct ManF { @location(0) col: vec4f, @location(1) g: vec4f, @location(2) mv: v
   dither = ign(i.pos.xy); let id = i.id; let lo = men[id].lo; let hi = men[id].hi; let info = men[id].info; let hd = men[id].head; let wound = men[id].wound; let near = info.w > .5;
   let ro = u.cam.xyz; let rd = normalize(i.w - ro); let inv = 1. / rd;
   let a = (lo.xyz - ro) * inv; let b = (hi.xyz - ro) * inv; let mn = min(a, b); let mx = max(a, b);
-  var t = max(max(mn.x, max(mn.y, mn.z)), .02); let far = min(mx.x, min(mx.y, mx.z));
-  let px = u.up.w * 2. / u.screen.y; var best = 1e5; var bt = t;
+  let px = u.up.w * 2. / u.screen.y; let span = narrow(id, ro, rd, px, near); var none: ManF; if (span.y < span.x) { discard; return none; } // `discard` alone hides the pixel but carries on working
+  var t = max(max(max(mn.x, max(mn.y, mn.z)), .02), span.x); let far = min(min(mx.x, min(mx.y, mx.z)), span.y);
+  var best = 1e5; var bt = t;
   for (var k = 0; k < select(96, 120, near); k++) {
     if (t >= far) { break; }
     let d = shape(id, ro + rd * t); if (d / t < best) { best = d / t; bt = t; }
     if (d < max(.00035, px * t * .25)) { break; }
     t += max(d * .86, .0004);
   }
-  let cov = 1. - smoothstep(.2, 1.6, (best - .0016 / bt) / px); if (cov < mix(.12, .88, dither)) { discard; } // edges fade by pixels; the next few frames average them
+  let cov = 1. - smoothstep(.2, 1.6, (best - .0016 / bt) / px); if (cov < mix(.12, .88, dither)) { discard; return none; } // edges fade by pixels; the next few frames average them
   let p = ro + rd * bt; let e = vec2f(1., -1.) * max(.0012, px * bt * .6);
   var n = normalize(e.xyy * shape(id, p + e.xyy) + e.yyx * shape(id, p + e.yyx) + e.yxy * shape(id, p + e.yxy) + e.xxx * shape(id, p + e.xxx));
 
   // What is it? Whichever part is closest wins.
   let cr = men[id].cr.xyz; let cu = men[id].cu.xyz; let cf = cross(cu, cr); let seed = info.y; let foe = lo.w > .5; let fine = exp(-bt * .16);
   var m = 0.; var bestd = 1e5; var h = 0.; var ci = 0; var ax = vec3f(0, 1, 0); var root = p;
-  for (var k = 0; k < i32(info.x); k++) {
-    let c1 = men[id].caps[k * 2 + 1]; let c0 = men[id].caps[k * 2]; let c = capsule(c0, c1, p);
+  for (var left = limbs; left != 0u; left &= left - 1u) {
+    let k = i32(firstTrailingBit(left)); let c1 = men[id].caps[k * 2 + 1]; let c0 = men[id].caps[k * 2]; let c = capsule(c0, c1, p);
     if (c.x < bestd) { bestd = c.x; h = c.y; m = floor(c1.w); ci = k; root = c0.xyz; ax = normalize(c1.xyz - c0.xyz + vec3f(0., 1e-5, 0.)); }
   }
   let hole = bare(id, p); var q = vec3f(0.); var g = vec3f(0.);
-  if (hd.w > .5) {
+  if (heady) {
     let hr = men[id].hr.xyz; let hf = men[id].hf.xyz; q = into(p, hd.xyz, hr, cross(hr, hf), hf);
     if (length(q) < .3) {
       let sk = skull(q, hd.w > 2.5); if (sk < bestd + .003) { bestd = sk; m = select(10., 11., hd.w > 2.5 && length(q - vec3f(.045, .115, .03)) < .072); ax = cross(hr, hf); root = hd.xyz; }
@@ -548,7 +577,7 @@ struct ManF { @location(0) col: vec4f, @location(1) g: vec4f, @location(2) mv: v
       if (hd.w < 1.5) { let he = helmet(q); if (he < bestd) { bestd = he; m = select(6., 12., q.y < .02 && abs(q.x) > .07); } }
     }
   }
-  if (men[id].chest.w > .5) { g = into(p, men[id].chest.xyz, cr, cu, cf); if (length(g) < .5) { let c = carrier(g); if (c < bestd) { bestd = c; m = 7.; } } }
+  if (chesty) { g = into(p, men[id].chest.xyz, cr, cu, cf); if (length(g) < .5) { let c = carrier(g); if (c < bestd) { bestd = c; m = 7.; } } }
 
   // Coordinates that ride with the body: along the limb, and round it.
   let rel = p - root; let along = dot(rel, ax); let off = rel - ax * along; let loc = vec3f(dot(off, cr), dot(off, cu), dot(off, cf));
@@ -688,12 +717,12 @@ struct DecF { @location(0) col: vec4f, @location(1) g: vec4f, @location(2) mv: v
     let c = i.uv; d = .70 + .22 * noise2(c * 1.8 + sd) + .07 * noise2(c * 6. + sd) - length(c); g = vec2f(noise2((c + vec2f(e, 0.)) * 6. + sd) - noise2(c * 6. + sd), noise2((c + vec2f(0., e)) * 6. + sd) - noise2(c * 6. + sd)) * .07 / e - c / max(length(c), .01);
   } else { // its slope, from how it changes between neighbouring pixels
     d = textureSampleLevel(stains, lin, i.uv * .5 + .5, i32(h11(sd) * f32(textureNumLayers(stains))), 0.).r; if (wall > .5) { d = max(d, dribble(i.uv, sd, age)); } let ux = dpdx(i.uv); let uy = dpdy(i.uv); let det = ux.x * uy.y - ux.y * uy.x; let dd = vec2f(dpdx(d), dpdy(d)); g = clamp(vec2f(dd.x * uy.y - dd.y * ux.y, dd.y * ux.x - dd.x * uy.x) / select(det, 1e-9, abs(det) < 1e-9), vec2f(-3.), vec2f(3.)); }
-  let aa = fwidth(d) + .002; var a = smoothstep(-aa, aa, d); if (a < .01) { discard; }
+  let aa = fwidth(d) + .002; var a = smoothstep(-aa, aa, d); let q = select(i.w.xy, i.w.xz, wall < .5); let qx = dpdx(q) * 1.3; let qy = dpdy(q) * 1.3; if (a < .01) { discard; return DecF(vec4f(0.), vec4f(0.), vec4f(0.)); }
   let lip = 1. - smoothstep(0., .05, d); let t = cross(i.n, i.r) * select(1., -1., cross(i.n, i.r).y < 0. && wall > .5); let dried = saturate((age - 8.) / 45.); let thick = smoothstep(0., .13, d);
   var n = normalize(i.n - (i.r * g.x + t * g.y) * lip * .45); n = bump(i.w, n, .05 + .07 * dried, 21.);
   let foe = i.info.y > .5; let fresh = mix(select(vec3f(.125, .0070, .0055), vec3f(.078, .0050, .008), foe), select(vec3f(.078, .0040, .0034), vec3f(.046, .0032, .0052), foe), thick);
   var s = Surf(mix(fresh, vec3f(.040, .008, .006), dried), n, .55, 0., vec3f(0.), .3, mix(1., .25, dried));
-  a *= mix(.86, .985, thick); { let q = select(i.w.xy, i.w.xz, wall < .5); let m = map(CREASE, q * 1.3, dpdx(q) * 1.3, dpdy(q) * 1.3); s.n = normalize(s.n + (i.r * m.x + t * m.y) * (.10 + .5 * dried)); s.rough = mix(.5, .85, dried); }
+  a *= mix(.86, .985, thick); { let m = map(CREASE, q * 1.3, qx, qy); s.n = normalize(s.n + (i.r * m.x + t * m.y) * (.10 + .5 * dried)); s.rough = mix(.5, .85, dried); }
   let c = light(s, i.w, 1.); return DecF(vec4f(c, a), vec4f(oct(s.n) * .5 + .5, mix(.10, .55, dried), a), vec4f(0.));
 }
 
@@ -709,7 +738,7 @@ struct PuffV { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(
   o.lit = min(l, vec3f(1.5)); o.col.a *= smoothstep(.3, 1.6, dot(f.pos.xyz - u.cam.xyz, u.fwd.xyz)); return o;
 }
 @fragment fn puff_fs(i: PuffV) -> @location(0) vec4f {
-  let r = length(i.uv); if (r > 1.) { discard; }
+  let r = length(i.uv); if (r > 1.) { discard; return vec4f(0.); }
   let o = i.info.x * 40.; let warp = vec2f(noise2(i.uv * 3.1 + o), noise2(i.uv * 3.1 - o)) - .5; let n = fbm2((i.uv + warp * .7) * i.info.w + o);
   let near = saturate((depth(i.pos.xy / u.screen.xy) - 1. / i.pos.w) / .3);
   let body = n * 1.45 * (1. - r * r) - i.info.y * .55; let a = smoothstep(.10, .62, body) * i.col.a * smoothstep(0., 1., i.soft) * near; // no hard line where a cloud meets something
@@ -727,7 +756,7 @@ struct RainV { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(
   if (p.y < .05 || roofed(p)) { o.a = 0.; } return o;
 }
 @fragment fn rain_fs(i: RainV) -> @location(0) vec4f {
-  let z = depth(i.pos.xy / u.full.xy); if (z < 1. / i.pos.w) { discard; } return vec4f(mix(vec3f(.62, .66, .72), vec3f(.20, .008, .008), i.red), i.a * sin(i.uv.y * PI) * (1. - abs(i.uv.x * 2. - 1.))); }
+  let z = depth(i.pos.xy / u.full.xy); if (z < 1. / i.pos.w) { discard; return vec4f(0.); } return vec4f(mix(vec3f(.62, .66, .72), vec3f(.20, .008, .008), i.red), i.a * sin(i.uv.y * PI) * (1. - abs(i.uv.x * 2. - 1.))); }
 
 // ---- sky, resolve and post -------------------------------------------------------------------
 
@@ -871,9 +900,9 @@ fn recall(uv: vec2f) -> vec3f {
   let at = i.uv * u.screen.xy; let t = vec2i(at) / 16; let top = vec2i(textureDimensions(texb)) - 1; var v = vec2f(0.);
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let m = textureLoad(texb, clamp(t + vec2i(x, y), vec2i(0), top), 0).xy; if (dot(m, m) > dot(v, v)) { v = m; } } }
   v *= u.dial.x; let l = length(v); if (l < 1.) { return vec4f(own, 1.); } v *= min(1., u.screen.y * .035 / l); let far = min(l, u.screen.y * .035);
-  let j = ign(i.pos.xy + 11.) - .5; let z0 = depth(i.uv); let mine = length(textureLoad(motion, vec2i(at), 0).xy * u.screen.xy) * u.dial.x; var c = own; var w = 1.;
-  for (var k = 0; k < 10; k++) {
-    let f = (f32(k) + .5 + j) / 10. * 2. - 1.; let q = clamp(at + v * f * .5, vec2f(0.), u.screen.xy - 1.); let z = depth(q / u.screen.xy); let s = length(textureLoad(motion, vec2i(q), 0).xy * u.screen.xy) * u.dial.x; let off = abs(f) * far * .5;
+  let j = ign(i.pos.xy + 11.) - .5; let many = select(10, 6, u.tune.w < 3.5); let z0 = depth(i.uv); let mine = length(textureLoad(motion, vec2i(at), 0).xy * u.screen.xy) * u.dial.x; var c = own; var w = 1.;
+  for (var k = 0; k < many; k++) {
+    let f = (f32(k) + .5 + j) / f32(many) * 2. - 1.; let q = clamp(at + v * f * .5, vec2f(0.), u.screen.xy - 1.); let z = depth(q / u.screen.xy); let s = length(textureLoad(motion, vec2i(q), 0).xy * u.screen.xy) * u.dial.x; let off = abs(f) * far * .5;
     let front = saturate(1. - (z - z0) / (.04 * abs(z0) + .05)); let back = saturate(1. - (z0 - z) / (.04 * abs(z0) + .05)); let k2 = select(1., 0., z < 0. || z0 < 0.) * (front * smoothstep(off * .8, off * 1.2 + .5, s) + back * smoothstep(off * .8, off * 1.2 + .5, mine)); c += tap(q / u.screen.xy) * k2; w += k2;
   }
   return vec4f(c / w, 1.);
@@ -907,15 +936,16 @@ fn film(y: vec3f) -> vec3f {
   var c = 15.5 * b * a - 40.14 * b * x + 31.96 * b - 6.868 * a * x + .4298 * a + .1191 * x - .00232; c = pow(max(c, vec3f(0.)), vec3f(1.52)) * 1.10; c = max(luma(c) + (c - luma(c)) * 1.36, vec3f(0.));
   return saturate(mat3x3f(1.19687900512017, -.0528968517574562, -.0529716355144438, -.0980208811401368, 1.15190312990417, -.0980434501171241, -.0990297440797205, -.0989611768448433, 1.15107367264116) * c);
 }
-/// Blood flung onto the camera: how thick it is at `p`.
-fn lens(p: vec2f, amt: f32, seed: f32) -> f32 {
-  var d = 0.; if (amt < .02) { return 0.; }
-  for (var i = 0; i < 18; i++) { // mostly specks, a few that run, none over the sights
-    let f = f32(i) * 1.7 + seed; let a = h11(f) * 6.283; let c = vec2f(cos(a) * 1.05, sin(a) * .62) * (.42 + .58 * h11(f + 5.7)); let h = h11(f + 2.2);
-    let r = (.004 + .050 * h * h * h) * sqrt(amt); let v = p - c; let len = r * 5. * h11(f + 3.) * (1.6 - amt); let run = clamp(v.y, 0., len);
-    d = max(d, smoothstep(r, r * .7, length(v - vec2f(0., run)) * (1. + .5 * run / max(len, .001)) + r * .5 * (noise2(p * 40. + f) - .5)));
-  }
-  return d;
+/// Blood flung onto the camera: mostly specks, a few that run, none over the sights. Each is drawn as its own small patch, on a smaller picture.
+const DROPS = 18;
+struct LensV { @builtin(position) pos: vec4f, @location(0) v: vec2f, @location(1) p: vec2f, @location(2) @interpolate(flat) f: f32, @location(3) @interpolate(flat) r: f32, @location(4) @interpolate(flat) len: f32 }
+@vertex fn lens_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LensV {
+  let amt = saturate(u.more.x * 1.5); let f = f32(ii) * 1.7 + floor(u.more.y); let a = h11(f) * 6.283; let c = vec2f(cos(a) * 1.05, sin(a) * .62) * (.42 + .58 * h11(f + 5.7)); let h = h11(f + 2.2);
+  let r = (.004 + .050 * h * h * h) * sqrt(amt); let len = r * 5. * h11(f + 3.) * (1.6 - amt); let q = corner(vi); let v = vec2f((q.x * 2. - 1.) * r * 1.4, mix(-r * 1.4, len + r * 1.4, q.y)); let p = c + v; let e = p / vec2f(u.screen.x / u.screen.y, 1.);
+  return LensV(vec4f(e.x * 2., -e.y * 2., 0., 1.), v, p, f, r, len);
+}
+@fragment fn lens_fs(i: LensV) -> @location(0) vec4f {
+  let run = clamp(i.v.y, 0., i.len); return vec4f(smoothstep(i.r, i.r * .7, length(i.v - vec2f(0., run)) * (1. + .5 * run / max(i.len, .001)) + i.r * .5 * (noise2(i.p * 40. + i.f) - .5)));
 }
 /// Blood running down the screen behind the menus: how far inside it `p` is. `p.y` runs down.
 fn flood(p: vec2f, f: f32, wide: f32) -> f32 {
@@ -932,11 +962,13 @@ fn flood(p: vec2f, f: f32, wide: f32) -> f32 {
   }
   return d;
 }
+@fragment fn flood_fs(i: FullV) -> @location(0) vec4f { let wide = u.screen.x / u.screen.y; return vec4f(flood(vec2f(i.uv.x * wide, i.uv.y), u.more.z, wide), 0., 0., 1.); }
+fn runs(p: vec2f, wide: f32) -> f32 { return textureSampleLevel(sheet, lin, vec2f(p.x / wide, p.y), 0.).r; }
 const EXPOSE = 1.9;
 @fragment fn post_fs(i: FullV) -> @location(0) vec4f {
   let q = i.uv - .5; let r = dot(q, q); let hurt = u.screen.z; let low = u.screen.w; let asp = q * vec2f(u.screen.x / u.screen.y, 1.); let px = 1. / u.full.xy;
-  let drops = max(lens(asp, saturate(u.more.x * 1.5), floor(u.more.y)), smoothstep(.0, .10, fbm2(asp * 5.6 + 3.) * .62 - .62 + max(hurt, low) * smoothstep(.04, .42, r) * .62));
-  let e = .006; let gx = lens(asp + vec2f(e, 0.), saturate(u.more.x * 1.5), floor(u.more.y)) - drops; let uv = i.uv + drops * vec2f(gx, noise2(i.uv * 30.) - .5) * .02; let ca = .0009 + hurt * .005;
+  let drops = max(textureSampleLevel(specks, lin, i.uv, 0.).r, smoothstep(.0, .10, fbm2(asp * 5.6 + 3.) * .62 - .62 + max(hurt, low) * smoothstep(.04, .42, r) * .62));
+  let e = .006; let gx = textureSampleLevel(specks, lin, i.uv + vec2f(e * u.screen.y / u.screen.x, 0.), 0.).r - drops; let uv = i.uv + drops * vec2f(gx, noise2(i.uv * 30.) - .5) * .02; let ca = .0009 + hurt * .005;
   var c = vec3f(tap(uv + q * ca).r, tap(uv).g, tap(uv - q * ca).b);
   let soft = (tap(uv + px * vec2f(1., 0.)) + tap(uv - px * vec2f(1., 0.)) + tap(uv + px * vec2f(0., 1.)) + tap(uv - px * vec2f(0., 1.))) * .25; c = max(c + clamp(c - soft, vec3f(-.25), vec3f(.25)) * .42, vec3f(0.));
   let iris = textureLoad(texc, vec2i(0), 0).r; c = film(mix(c, textureSampleLevel(texb, lin, uv, 0.).rgb * .2, .085) * iris * EXPOSE);
@@ -946,10 +978,10 @@ const EXPOSE = 1.9;
   c = mix(c, c * vec3f(.30, .012, .015) + vec3f(.085, 0., .002), saturate(drops * .93));
   c = mix(c, vec3f(y * .75, y * .10, y * .09), u.misc.x);
   if (u.more.z > .002) {
-    let wide = u.screen.x / u.screen.y; let p = vec2f(i.uv.x * wide, i.uv.y); let d = flood(p, u.more.z, wide); let fw = 1.5 / u.full.y;
+    let wide = u.screen.x / u.screen.y; let p = vec2f(i.uv.x * wide, i.uv.y); let d = runs(p, wide); let fw = 1.5 / u.full.y;
     c *= 1. - .45 * u.more.z * smoothstep(-.030, .0, d - .004);
     if (d > -fw) {
-      let s = .0025; let g = vec2f(flood(p + vec2f(s, 0.), u.more.z, wide) - d, flood(p + vec2f(0., s), u.more.z, wide) - d) / s; let lip = 1. - smoothstep(0., .011, d);
+      let s = .0025; let g = vec2f(runs(p + vec2f(s, 0.), wide) - d, runs(p + vec2f(0., s), wide) - d) / s; let lip = 1. - smoothstep(0., .011, d);
       let n = normalize(vec3f(-g * lip * 1.5 + (vec2f(noise2(p * vec2f(26., 7.) - vec2f(0., u.cam.w * .10)), noise2(p * vec2f(24., 7.) + 9.)) - .5) * .35, 1.)); let r = reflect(vec3f(0., 0., -1.), n);
       let see = film(tap(i.uv + n.xy * .035) * iris * EXPOSE); var b = mix(see * vec3f(.60, .03, .03) + vec3f(.10, .0, .002), vec3f(.235, .004, .010), smoothstep(.0, .012, d));
       b *= .62 + .55 * saturate(n.y * -.8 + n.x * -.4 + .55); b += vec3f(1., .90, .84) * (smoothstep(.965, .995, dot(r, normalize(vec3f(-.42, -.62, .66)))) * .85 + smoothstep(.90, .99, dot(r, normalize(vec3f(.70, .10, .70)))) * .10);
