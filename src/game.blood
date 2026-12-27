@@ -860,7 +860,8 @@ fn Game.step_gore(mut g: Game, dt: f32) {
         let move_by = d.vel.scale(dt)
         let h = g.world.ray(d.pos, move_by, 1.0)
         if h.hit {
-            if d.r > 0.012 || g.rng.unit() < 0.14 { g.stain(d.pos.mad(move_by, h.t), h.n, d.r * g.rng.range(9.0, 21.0), d.team) }
+            // Spelled out so that the many drops still falling do not each copy it.
+            if d.r > 0.012 || g.rng.unit() < 0.14 { g.stain(d.pos.mad(move_by, h.t), v3(h.n.x, h.n.y, h.n.z), d.r * g.rng.range(9.0, 21.0), d.team) }
         } else if d.life > 0.0 {
             d.pos = d.pos.add(move_by)
             keep.push(d)

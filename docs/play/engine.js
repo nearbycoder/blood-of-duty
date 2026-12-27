@@ -24,7 +24,7 @@ export class Game {
   }
   constructor(x, seed) {
     this.x = x;
-    x.__wasm_cjobsctors?.();
+    x.__wasm_call_ctors?.();
     this.h = x.bod_open(seed >>> 0);
     this.inp = x.blood_alloc(INPUTS * 4, 16) >>> 0;
     this.cap = 1 << 20;
