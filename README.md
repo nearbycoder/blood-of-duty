@@ -72,9 +72,9 @@ Two parts are not Blood, because a browser needs them in its own languages. The 
 
 ## Working on it
 
-You need Blood 0.0.24, plus LLVM's `clang` and `wasm-ld` for the WebAssembly target. On macOS: `brew install llvm lld`.
+You need Blood 0.0.28, plus LLVM's `clang` and `wasm-ld` for the WebAssembly target. On macOS: `brew install llvm lld`.
 
-`package.blood` pins the version. Any recent `blood` switches to it by itself once it is installed (`blood toolchain install 0.0.24`), and `build.sh` refuses to build with another.
+`package.blood` pins the version. Any recent `blood` switches to it by itself once it is installed (`blood toolchain install 0.0.28`), and `build.sh` refuses to build with another.
 
 ```sh
 blood test --release                     # run the tests; one plays a whole match, which is slow without --release

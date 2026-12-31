@@ -8,5 +8,5 @@ Package {
     entry: "bloodofduty.root"
     caps: []
     ffi: Ffi { symbols: ["bod_*"] }
-    toolchain: "0.0.24"
+    toolchain: "0.0.28"
 }
